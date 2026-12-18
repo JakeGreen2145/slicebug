@@ -103,6 +103,36 @@ The local launcher hands a random one-use key to its private child pipe. This on
 
 Static checks against the Windows 10.16.114 helpers matched the existing 101 field numbers, kinds and cardinalities and 66 interaction statuses. The single-vector serializer converts 72-point coordinates to inches, then packs a type and two little-endian floats after the command byte. The stock cutter previously rejected opening a plain drawing session with error 72. Tool settings, speed, pressure and protected session handling are separate from geometry.
 
+## Native cardstock jobs
+
+The experimental Linux `plot` command opens the Maker 3 directly over USB. It needs the matching local material profile and a [sealed credential for the current firmware](#stock-usb-session). No network, Electron or Wine process is involved. Only one selected tool runs per invocation. It never changes firmware or writes pressure calibration.
+
+[The line test](../examples/maker3-lines.json) uses a 4 × 11 inch piece of light cardstock (material 218) secured flat at the top left of a 12 × 12 mat. Each tool has a separate half-inch line, from X 1.5 to 2 inches. Run one step at a time, stay with the machine and keep the carriage and both sides of the mat path clear. The operator must check the installed tool, cardstock and mat alignment. The CLI cannot detect those.
+
+1. Check the profile and read the pressure table with `slicebug plot examples/maker3-lines.json --tool pen --check`. The cutter must be idle. This does not arm Go.
+2. With both clamps empty and closed and the lid and tray open, run `slicebug mat load --cardstock`. Guide the mat under the guides and tap the flashing arrows once.
+3. Rehearse with `slicebug plot examples/maker3-lines.json --tool pen --empty-clamps`. This sends real tool motion including lowering the clamp. Leave both tools out. Tap flashing Go once and stand clear.
+4. Wait for idle before changing tools. Before switching to the blade, repeat the empty-clamp rehearsal using `--tool fine_point_blade`. For each real line, install only the indicated tool and close both clamps. Run the corresponding command below and check the printed settings. Tap flashing Go once, stand clear and wait for the machine to stop completely. Inspect the result before changing tools.
+5. Remove the last tool when idle, close both empty clamps and run `slicebug mat unload --cardstock`. Tap the flashing arrows and let the rollers release the mat.
+
+| Operation | Tool | Command |
+| --- | --- | --- |
+| Draw at Y 2 | Cricut pen in A | `slicebug plot examples/maker3-lines.json --tool pen` |
+| Score at Y 2.5 | Scoring stylus in A | `slicebug plot examples/maker3-lines.json --tool scoring_stylus` |
+| Cut at Y 3 | Fine-point blade in B | `slicebug plot examples/maker3-lines.json --tool fine_point_blade` |
+
+If any step fails, stay clear until everything stops. Inspect the machine, mat and tool before deciding whether to continue. The CLI stops on an unexpected response and never resends a path automatically. Already buffered commands may still execute.
+
+### Hardware validation
+
+On a stock Maker 3 running firmware 10.165, the installed Linux CLI ran the sample over USB with networking disabled, access to the local profile and a sealed device credential. With the pen fully seated, the operator observed a continuous half-inch line. The scoring stylus produced a visible crease with the paper intact. The fine-point blade cut a clean half-inch slit through the cardstock in one pass. The controller returned to idle after each operation, and the mat unloaded normally. The local light-cardstock profile requested 100 g for the pen, 400 g for the stylus and 214 g for the blade. Actual force was not measured. Only these short straight strokes were physically verified. Curves, corners, multi-pass cuts, other weights and longer jobs still need testing.
+
+### Plan limits
+
+Use a version 2 SliceBug plan. Coordinates are in points (72 per inch). The runner accepts stock light (218), medium (19) and heavy (211) cardstock profiles. It reads the precision pressure and pass count, interpolates the connected cutter’s low-force calibration for the chosen clamp, and compares the duplicate values in each of the 16 rows. Small jobs use XY speeds capped at 2 inches per second on strokes and 4 in travel. Choose a single pen color per run. The runner limits each tool to 64 planned positions and 24 inches of strokes including passes, with coordinates from 1.25 to 11 inches and a quarter-inch minimum margin at the far edges of the material. It does not compensate for blade drag around corners.
+
+`--empty-clamps` is a supervised rehearsal of the same path and pressure. `--check` is the read-only option. The CLI selects only the requested tool from a multi-tool plan and applies any local tool calibration. Each stroke includes travel to the start, lowering at the start, movement along the stroke, and lifting at the end. Each step requires a matching protected reply. The previous `device --trace` command continues to use optical travel with empty clamps.
+
 ## Stock USB session
 
 Close other cutter software and unload the mat. Run `slicebug session --probe` to request a new temporary session on an idle Maker 3. This is an active handshake. It may replace an existing temporary session. It sends no drawing, tool, motion or persistent settings commands. It reads the firmware fields, checks the response framing and compares status, position and panel readings before and after. The bridge discards the opaque envelope and reports only the outcome.
@@ -129,7 +159,9 @@ Run `slicebug session --offline` on the same Linux user account and machine. It 
 
 On the test Maker 3 (firmware `10.165`), `--from-settings`, `--provision-settings`, and `--offline` all verified live protected USB status on the idle machine, including inside `bwrap --unshare-net` with networking disabled.
 
-The experimental `--empty-draw` option additionally requires a loaded empty 12 × 12 mat and a fresh physical Go press. Remove both tools, close the empty clamps, open the lid and tray, clear the full carriage and mat path, and remain present. After a verified protected status it sends BeginDraw and EndDraw without vectors and verifies status again. A failure can leave session state uncertain. Stop and inspect the machine before continuing. No automatic retries or fallback to plaintext.
+The experimental `--empty-draw` option additionally requires a loaded empty 12 × 12 mat and a fresh physical Go press. Remove both tools, close the empty clamps, open the lid and tray, clear the full carriage and mat path, and remain present. After a verified protected status it sends BeginDraw and EndDraw without vectors. It waits one second after the EndDraw acknowledgement, then requires a single protected status response matching the exact idle, mat-loaded state. A failure can leave session state uncertain. Stop and inspect the machine before continuing. No automatic retries or fallback to plaintext.
+
+On a supervised Maker 3 running firmware 10.165, the first immediate status check after EndDraw failed. A later read showed the mat loaded and the machine idle. With the one-second delay, the protected empty drawing check passed with networking disabled and only the sealed device credential available. The mat was then released. The test did not select tools, set pressure or send paths.
 
 Neither diagnostic authorizes live MATCUT yet. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
 

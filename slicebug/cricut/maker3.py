@@ -14,7 +14,7 @@ TOLERANCE = 0.025
 FEED_TIMEOUT = 20
 
 
-def feed_mat(fd, action, timeout):
+def feed_mat(fd, action, timeout, *, cardstock=False):
     before, target = {"load": (usb.IDLE, usb.LOADED), "unload": (usb.LOADED, usb.IDLE)}[
         action
     ]
@@ -23,7 +23,12 @@ def feed_mat(fd, action, timeout):
             f"Expected idle cutter with mat {'absent' if action == 'load' else 'loaded'} for {action}."
         )
     print(
-        "Use an empty 12 × 12 inch mat. Empty and close both clamps, open the lid and tray, and clear both sides of the rollers.",
+        (
+            "Use a 12 × 12 mat with flat, secured cardstock. "
+            if cardstock
+            else "Use an empty 12 × 12 inch mat. "
+        )
+        + "Empty and close both clamps, open the lid and tray, and clear both sides of the rollers.",
         flush=True,
     )
     usb.clear_button(fd, usb.LOAD)

@@ -68,13 +68,16 @@ def check(
     from_settings=None,
     save_credential=False,
     empty_draw=False,
+    job=None,
     timeout=90,
 ):
     """Verify one new session. Never persist ephemeral challenges or session keys."""
     provisioning = provision is not None or save_credential
+    if job is not None and (provisioning or from_settings is not None or empty_draw):
+        raise RuntimeError("Tool jobs require an offline credential.")
     if provisioning and empty_draw:
         raise RuntimeError("Provision with an idle, unloaded machine only.")
-    expected = linux_usb.LOADED if empty_draw else linux_usb.IDLE
+    expected = linux_usb.LOADED if empty_draw or job is not None else linux_usb.IDLE
     if linux_usb.poll_status(fd) != expected or linux_usb.buttons(fd):
         raise RuntimeError("Unexpected mat or panel state. No session requested.")
     version = session.firmware_version(fd)
@@ -97,7 +100,7 @@ def check(
         try:
             sealed_existing = bridge_settings._read(path, private=True, limit=16384)
         except FileNotFoundError:
-            if bridge_settings.cache_path(root).is_file():
+            if job is None and bridge_settings.cache_path(root).is_file():
                 key = _key_from_settings(root, serial, version, True)
             else:
                 raise RuntimeError(
@@ -108,7 +111,7 @@ def check(
         else:
             key = _credential("decrypt", name, sealed_existing)
     result = session.check(
-        fd, key, empty_draw=empty_draw, timeout=timeout, expected_version=version
+        fd, key, empty_draw=empty_draw, timeout=timeout, expected_version=version, job=job
     )
     if sealed is not None:
         bridge_settings.atomic_write(path, sealed)

@@ -4,7 +4,7 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from slicebug.cricut import linux_usb as usb
 from slicebug.cricut import offline, session
@@ -218,8 +218,12 @@ class SessionTests(unittest.TestCase):
         self.buttons.side_effect = [0, usb.GO, 0, 0]
 
     @patch("slicebug.cricut.session.time.sleep")
-    def test_empty_draw(self, _):
+    def test_empty_draw(self, sleep):
         self.arm()
+        waits = []
+        sleep.side_effect = lambda seconds: waits.append(
+            (self.transfer.call_count, seconds)
+        )
         self.transfer.side_effect = [
             RESET_ACK,
             ENVELOPE,
@@ -229,11 +233,29 @@ class SessionTests(unittest.TestCase):
             LOADED,
         ]
         session.check(7, WRAPPING, empty_draw=True)
+        self.assertEqual(waits[-1], (5, 1.0))
         self.wait_for_button.assert_called_once_with(7, usb.GO, 90)
         self.assertEqual(
             [c.args[1] for c in self.transfer.call_args_list[2:]],
             [STATUS, BEGIN, END, STATUS],
         )
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_end_draw_wrong_mat_state_stops_without_retry(self, _):
+        self.arm()
+        self.transfer.side_effect = [
+            RESET_ACK,
+            ENVELOPE,
+            LOADED,
+            BEGIN_ACK,
+            END_ACK,
+            IDLE,
+        ]
+        with self.assertRaisesRegex(
+            RuntimeError, "Idle state after EndDraw unconfirmed"
+        ):
+            session.check(7, WRAPPING, empty_draw=True)
+        self.assertEqual(self.transfer.call_count, 6)
 
     @patch("slicebug.cricut.session.time.sleep")
     def test_no_plaintext_fallback_or_retry(self, _):
@@ -242,6 +264,67 @@ class SessionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "protected response"):
             session.check(7, WRAPPING, empty_draw=True)
         self.assertEqual(self.transfer.call_count, 3)
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_tool_job_requires_go_and_echoes(self, _):
+        self.arm()
+        job = Mock()
+        job.setup.return_value = [b"0", b"1", b">", b"?"]
+        job.vectors.return_value = [b"B1", b"B2"]
+        commands = [
+            *job.setup.return_value,
+            session.BEGIN,
+            *job.vectors.return_value,
+            session.END,
+        ]
+        responses = [session.encode(KEY, bytes([0, c[0], 0, 0, 0])) for c in commands]
+        self.transfer.side_effect = [RESET_ACK, ENVELOPE, LOADED, *responses, LOADED]
+        session.check(7, WRAPPING, job=job)
+        self.wait_for_button.assert_called_once_with(7, usb.GO, 90)
+        self.assertEqual(
+            [c.args[1] for c in self.transfer.call_args_list[3:-1]],
+            [session.encode(KEY, c) for c in commands],
+        )
+
+    def test_missing_go_and_setup_failure_never_start_job(self):
+        self.poll_status.return_value = usb.LOADED
+        self.wait_for_button.side_effect = RuntimeError("timeout")
+        job = Mock()
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            session.check(7, WRAPPING, job=job)
+        self.transfer.assert_not_called()
+        job.setup.side_effect = RuntimeError("bad curve")
+        with self.assertRaisesRegex(RuntimeError, "bad curve"):
+            session.check(7, WRAPPING, job=job)
+        self.assertEqual(self.wait_for_button.call_count, 1)
+        self.transfer.assert_not_called()
+
+    @patch.object(session, "_exchange")
+    def test_machine_state_readback(self, exchange):
+        body = bytes.fromhex("30 89 00 00 0c 0c 00 00 00 00 02 03 21")
+        exchange.return_value = bytes.fromhex(
+            "00 0d 30 00 00 00 0c 0c 00 00 00 00 02 03 21"
+        )
+        session._ack(7, KEY, body)
+        for index in (3, 6, 12, 14):
+            wrong = bytearray(exchange.return_value)
+            wrong[index] ^= 1
+            with (
+                self.subTest(index=index),
+                patch.object(session, "_exchange", return_value=bytes(wrong)),
+                self.assertRaises(RuntimeError),
+            ):
+                session._ack(7, KEY, body)
+
+    def test_wrong_tool_ack_stops_before_begin(self):
+        self.arm()
+        job = Mock()
+        job.setup.return_value = [b"0", b"1"]
+        self.transfer.side_effect = [RESET_ACK, ENVELOPE, LOADED, BEGIN_ACK]
+        with self.assertRaisesRegex(RuntimeError, "0x30"):
+            session.check(7, WRAPPING, job=job)
+        self.assertEqual(self.transfer.call_count, 4)
+        job.vectors.assert_not_called()
 
     def test_no_confirmation(self):
         self.poll_status.return_value = usb.LOADED

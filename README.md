@@ -15,6 +15,7 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 | `slicebug settings --user-settings FILE` | [Prepare the account settings field](docs/linux.md#account-bridge-settings) offline without opening USB |
 | `slicebug session --probe` | [Request a new USB session envelope](docs/linux.md#stock-usb-session) on an idle, unloaded Maker 3 |
 | `slicebug device [PLAN.json]` | [Inspect the USB device and optionally compile the job](docs/linux.md#native-device-bridge) without motion |
+| `slicebug plot PLAN.json --tool pen --check` | [Check a cardstock job](docs/linux.md#native-cardstock-jobs) and read the connected machine’s pressure calibration without arming motion |
 | `slicebug status` | Read position, buttons and mat state |
 | `slicebug mat load` | Prepare an empty 12 × 12 inch mat for a physical Load press |
 | `slicebug move 6 4 8 3` | Move to X 6, Y 4 then X 8, Y 3 in inches after a physical Go press |
@@ -22,7 +23,7 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 | `slicebug home-z` | Home the empty clamps vertically with the mat removed |
 | `slicebug tool-check` | Run the built-in tool check with the mat removed |
 
-**Read the [mat and XY procedure](docs/linux.md#mat-feed-and-xy-travel) and [empty-clamp procedure](docs/linux.md#supervised-motion) before physical tests.** Remove tools from both clamps and keep clear of the carriage and rollers. XY travel uses the optical scanner and verifies each reported position. Drawing, scoring and cutting still require a working stock tool session and material settings. The Linux cut workflow has only been tested with a simulated bridge.
+**Read the [mat and XY procedure](docs/linux.md#mat-feed-and-xy-travel) and [empty-clamp procedure](docs/linux.md#supervised-motion) before physical tests.** Remove tools from both clamps and keep clear of the carriage and rollers. XY travel uses the optical scanner and verifies each reported position. For drawing, scoring and cutting, see [native cardstock jobs](docs/linux.md#native-cardstock-jobs). The experimental `plot` command uses the offline USB session directly. All three tools produced half-inch lines on light cardstock in a supervised Maker 3 test. The older `cut` command still uses a separate driver.
 
 From the project directory with Python 3.10 or later, run
 

@@ -1,0 +1,84 @@
+{
+  "version": 2,
+  "mat": {
+    "width": 12,
+    "height": 12
+  },
+  "material": {
+    "width": 4,
+    "height": 11,
+    "type": 218
+  },
+  "paths": [
+    {
+      "tool": "pen",
+      "steps": [
+        {
+          "op": "M",
+          "points": [
+            [
+              108,
+              144
+            ]
+          ]
+        },
+        {
+          "op": "L",
+          "points": [
+            [
+              144.0,
+              144
+            ]
+          ]
+        }
+      ],
+      "color": "#000000"
+    },
+    {
+      "tool": "scoring_stylus",
+      "steps": [
+        {
+          "op": "M",
+          "points": [
+            [
+              108,
+              180.0
+            ]
+          ]
+        },
+        {
+          "op": "L",
+          "points": [
+            [
+              144.0,
+              180.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "fine_point_blade",
+      "steps": [
+        {
+          "op": "M",
+          "points": [
+            [
+              108,
+              216
+            ]
+          ]
+        },
+        {
+          "op": "L",
+          "points": [
+            [
+              144.0,
+              216
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

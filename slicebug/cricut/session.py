@@ -1,6 +1,6 @@
 """Stock Maker 3 USB session checks. The local bridge key is unrelated.
 
-Only the NewAES request and its reply length have hardware confirmation.
+The Maker 3 has verified protected status over native USB.
 The protected codec follows static analysis of the Windows 10.16.114 helper.
 """
 
@@ -131,31 +131,54 @@ def _exchange(fd, key, body):
 
 def _ack(fd, key, body):
     reply = _exchange(fd, key, body)
+    # The Maker 3 reports the resulting state for configuration commands.
+    # Its 0x30 response clears the request flags and echoes the geometry,
+    # pressure selector and encoder count. Compare the entire remaining body.
+    if body[0] == 0x30 and len(body) == 13 and reply == b"\x00\x0d\x30\x00" + body[2:]:
+        return
+    if body[0] in (0x31, 0x3E, 0x3F) and reply == struct.pack(">H", len(body)) + body:
+        return
     if len(reply) != 7 or reply[:4] != bytes([0, 5, 0, body[0]]):
         raise RuntimeError(
-            "Unconfirmed draw state. Inspect the cutter before continuing."
+            f"Unconfirmed draw state for 0x{body[0]:02x} (reply {reply[:48].hex(' ')}). Inspect the cutter before continuing."
         )
 
 
 def check(
-    fd, wrapping_key=None, *, empty_draw=False, timeout=90, expected_version=None
+    fd,
+    wrapping_key=None,
+    *,
+    empty_draw=False,
+    timeout=90,
+    expected_version=None,
+    job=None,
 ):
     """Use the locked port for one bounded test. Never retry a failed exchange."""
-    if empty_draw:
+    drawing = empty_draw or job is not None
+    if drawing:
         if wrapping_key is None:
-            raise RuntimeError("A provisioned key is required for an empty draw check.")
+            raise RuntimeError("A provisioned key is required for drawing.")
         maker3.check_loaded(fd)
-        print(
-            "Loaded empty mat only. Empty and close both clamps and keep the path clear.",
-            flush=True,
-        )
+        if job is not None:
+            setup = job.setup(fd)
+            print(
+                "Rehearsal uses real tool motion. Remove both tools, close both clamps and keep clear."
+                if job.empty_clamps
+                else "Check the cardstock and tool. Close both clamps with the other clamp empty. Keep clear.",
+                flush=True,
+            )
+        else:
+            print(
+                "Loaded empty mat only. Empty and close both clamps and keep the path clear.",
+                flush=True,
+            )
         usb.wait_for_button(fd, usb.GO, timeout)
         if usb.poll_status(fd) != usb.GO_PRESSED or usb.buttons(fd) != usb.GO:
             raise RuntimeError("Go press unconfirmed.")
         usb.clear_button(fd, usb.GO)
         time.sleep(0.35)
         maker3.check_loaded(fd)
-    expected = usb.LOADED if empty_draw else usb.IDLE
+    expected = usb.LOADED if drawing else usb.IDLE
     if usb.poll_status(fd) != expected or usb.buttons(fd):
         raise RuntimeError("Unexpected mat or panel state. No session requested.")
     start = usb.axes(fd)
@@ -172,10 +195,24 @@ def check(
     key = unwrap(wrapping_key, envelope)
     if _exchange(fd, key, STATUS) != expected:
         raise RuntimeError("Protected status did not match the idle machine.")
-    if empty_draw:
-        # No vectors, tool selection, speed or pressure writes in this test.
+    if drawing:
+        if job is not None:
+            for command in setup:
+                _ack(fd, key, command)
         _ack(fd, key, BEGIN)
+        if job is not None:
+            for body in job.vectors():
+                _ack(fd, key, body)
         _ack(fd, key, END)
-        if _exchange(fd, key, STATUS) != expected:
-            raise RuntimeError("Idle state after EndDraw unconfirmed.")
+        # EndDraw may be acknowledged before the rollers settle. Make a
+        # single protected status check and require the exact loaded state.
+        time.sleep(1.0 if job is None else 3.0)
+        final = _exchange(fd, key, STATUS)
+        if final != expected:
+            detail = (
+                f"status {final.hex(' ')}"
+                if len(final) == len(expected) and final[:3] == expected[:3]
+                else "unexpected status frame"
+            )
+            raise RuntimeError(f"Idle state after EndDraw unconfirmed ({detail}).")
     return version

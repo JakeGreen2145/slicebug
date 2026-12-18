@@ -28,6 +28,28 @@ def native_register_args(subparsers):
         "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
     )
     device.set_defaults(cmd_handler=native, motion="device")
+    plot = subparsers.add_parser(
+        "plot",
+        help="Run one supervised cardstock tool from a plan on a loaded 12 × 12 mat.",
+    )
+    plot.add_argument("plan", type=argparse.FileType("r"))
+    plot.add_argument(
+        "--tool", required=True, choices=("pen", "scoring_stylus", "fine_point_blade")
+    )
+    plot.add_argument(
+        "--empty-clamps",
+        action="store_true",
+        help="Rehearse the full tool motion and pressure with both tools removed.",
+    )
+    plot.add_argument(
+        "--check",
+        action="store_true",
+        help="Check local settings and read pressure calibration without arming Go.",
+    )
+    plot.add_argument(
+        "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
+    )
+    plot.set_defaults(cmd_handler=native, motion="plot")
     session = subparsers.add_parser(
         "session", help="Check the stock Maker 3 USB session handshake."
     )
@@ -71,7 +93,7 @@ def native_register_args(subparsers):
     )
     session.set_defaults(cmd_handler=native, motion="session", trace=False, plan=None)
     for name, help_text in (
-        ("mat", "Load or unload an empty 12 × 12 inch mat with the physical arrows."),
+        ("mat", "Load or unload a 12 × 12 inch mat with the physical arrows."),
         (
             "move",
             "Move to one or more absolute X Y pairs in inches on an empty 12 × 12 inch mat. Confirm with Go.",
@@ -94,6 +116,11 @@ def native_register_args(subparsers):
             ),
         )
         if name == "mat":
+            command.add_argument(
+                "--cardstock",
+                action="store_true",
+                help="Use a mat with flat, secured cardstock.",
+            )
             command.add_argument("action", choices=("load", "unload"))
         elif name == "move":
             command.add_argument(
@@ -125,8 +152,14 @@ def native(args):
         points = maker3.validate_points(args.coordinates)
     try:
         with usb.open_maker() as (port, fd):
+            if args.motion == "plot":
+                from slicebug.cricut import plot
+
+                return plot.run(port, fd, args)
             if args.motion == "mat":
-                return maker3.feed_mat(fd, args.action, args.timeout)
+                return maker3.feed_mat(
+                    fd, args.action, args.timeout, cardstock=args.cardstock
+                )
             if args.motion == "move":
                 return maker3.move(fd, points, args.timeout)
             if args.motion:
