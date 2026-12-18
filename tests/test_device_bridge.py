@@ -84,7 +84,7 @@ class BridgeTests(unittest.TestCase):
             setattr(self, name.split(".")[-1], mock.start())
             self.addCleanup(mock.stop)
 
-    def run_session(self, messages, allow_trace=False):
+    def run_session(self, messages, allow_trace=False, **options):
         source, sink = io.BytesIO(), io.BytesIO()
         key = bytes(32)
         with patch("slicebug.cricut.base_plugin.subprocess.Popen") as proc:
@@ -93,12 +93,52 @@ class BridgeTests(unittest.TestCase):
             for request in messages:
                 client.send(request)
         source.seek(0)
-        bridge.serve(bridge.Channel(source, sink, key), allow_trace=allow_trace)
+        bridge.serve(
+            bridge.Channel(source, sink, key), allow_trace=allow_trace, **options
+        )
         sink.seek(0)
         replies = []
         while sink.tell() < len(sink.getvalue()):
             replies.append(Message.FromString(bridge.frame(sink)))
         return replies
+
+    def test_session_requires_separate_opt_in(self):
+        with self.assertRaisesRegex(ProtocolError, "Session checks disabled"):
+            self.run_session([Message(interaction=S.sbSession)], allow_trace=True)
+        self.open_maker.assert_not_called()
+
+    def test_probe_never_claims_protected_status(self):
+        messages = requests(S.sbSession, job())[:4] + [
+            Message(status=S.riCloseInteraction)
+        ]
+        with patch(
+            "slicebug.cricut.bridge.session.check", return_value=(10165, 0)
+        ) as check:
+            replies = self.run_session(messages, session_probe=True)
+        check.assert_called_once_with(7, None, empty_draw=False, timeout=90)
+        self.assertEqual(
+            replies[-2],
+            Message(
+                status=S.sbChallengeReceived,
+                linuxReport=SBLinuxReport(firmwareHi=10165),
+            ),
+        )
+        self.assertEqual(replies[-1].status, S.riCloseInteractionSuccess)
+        self.feed_mat.assert_not_called()
+        self.move.assert_not_called()
+
+    def test_protected_status_failure_propagates(self):
+        messages = requests(S.sbSession, job())[:4]
+        with (
+            patch(
+                "slicebug.cricut.bridge.session.check",
+                side_effect=RuntimeError("bad status"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "bad status"),
+        ):
+            self.run_session(messages, wrapping_key=bytes(32))
+        self.feed_mat.assert_not_called()
+        self.move.assert_not_called()
 
     def test_real_process_local_ping(self):
         with DevicePlugin(

@@ -103,6 +103,20 @@ The local launcher hands a random one-use key to its private child pipe. This on
 
 Static checks against the Windows 10.16.114 helpers matched the existing 101 field numbers, kinds and cardinalities and 66 interaction statuses. The single-vector serializer converts 72-point coordinates to inches, then packs a type and two little-endian floats after the command byte. The stock cutter previously rejected opening a plain drawing session with error 72. Tool settings, speed, pressure and protected session handling are separate from geometry.
 
+## Stock USB session
+
+Close other cutter software and unload the mat. Run `slicebug session --probe` to request a new temporary session on an idle Maker 3. This is an active handshake. It may replace an existing temporary session. It sends no drawing, tool, motion or persistent settings commands. It reads the firmware fields, checks the response framing and compares status, position and panel readings before and after. The bridge discards the opaque envelope and reports only the outcome.
+
+On the test Maker 3 the firmware lookup value was 10.165. The stock firmware returned a 48-byte envelope and the readings stayed unchanged. A successful probe establishes that the machine answered NewAES. It cannot establish that the host has the right key.
+
+In both Windows 10.16.114 helpers, the catalog lookup starts with an empty PBMachineMaterialsSettingsV2 message and relies on data supplied by the desktop bridge. SliceBug sends that input in authData.settings8. The stock device supplies the wrapped session reply. The local bridge pipe key, the overall Design Space settings blob and the model-specific wrapping key are different inputs. A Linux install with only the USB cutter lacks the last one. The Linux bridge does not decode Design Space settings or retrieve a key from the cutter.
+
+For developers with an authorized, already resolved 32-byte binary wrapping key for this machine and firmware, `slicebug session --wrapping-key-file PATH` verifies an encrypted status exchange while unloaded. Use a private regular file owned by the current user, mode 0600. Never pass key bytes on the command line. No session bytes are logged or saved by this command. Never use guessed keys.
+
+The experimental `--empty-draw` option additionally requires a loaded empty 12 × 12 mat and a fresh physical Go press. Remove both tools, close the empty clamps, open the lid and tray, clear the full carriage and mat path, and remain present. After a verified protected status it sends BeginDraw and EndDraw without vectors and verifies status again. A failure can leave session state uncertain. Stop and inspect the machine before continuing. No automatic retries or fallback to plaintext.
+
+The protected frame layout, status check and empty drawing exchange have only been tested with synthetic data. Neither diagnostic authorizes live MATCUT. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
+
 ## Materials and the device bridge
 
 If you already have a working SliceBug configuration, use a private local copy with `slicebug --config-dir /path/to/.slicebug list-materials`. The global options `--config-dir` and `--profile` go before the subcommand. The default directory is `~/.slicebug`. Keep profiles, keys and vendor software private and outside Git.

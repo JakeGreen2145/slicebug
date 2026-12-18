@@ -80,6 +80,16 @@ def device_cli(args):
             raise UserError("Invalid SliceBug plan.") from exc
     command = [sys.executable, "-m", "slicebug.cricut.bridge", "--local"]
     mode = S.sbTrace if args.trace else S.sbInspect
+    if args.motion == "session":
+        mode = S.sbSession
+        if args.probe:
+            if args.empty_draw:
+                raise UserError("--empty-draw requires --wrapping-key-file.")
+            command.append("--session-probe")
+        else:
+            command.extend(["--wrapping-key-file", args.wrapping_key_file])
+            if args.empty_draw:
+                command.extend(["--empty-draw", "--timeout", str(args.timeout)])
     if args.trace:
         command.extend(["--allow-trace", "--timeout", str(args.timeout)])
     key = os.urandom(32)
@@ -99,7 +109,32 @@ def device_cli(args):
             f"Maker 3 over native USB. Mat loaded {bool(report.machineStatus[4] & 1)}, buttons 0x{report.buttons:02x}."
         )
         print(usb.format_axes(report.axes))
-        if args.plan:
+        if mode == S.sbSession:
+            sys.stdout.flush()
+            dev.send(Message(status=S.sbSession))
+            result = dev.recv()
+            expected = (
+                S.sbChallengeReceived
+                if args.probe
+                else (S.sbEmptyDrawClosed if args.empty_draw else S.sbSessionVerified)
+            )
+            if result.status != expected or not result.linuxReport.firmwareHi:
+                raise UserError("Unexpected session check result.")
+            high = result.linuxReport.firmwareHi
+            print(
+                f"Firmware lookup value {high // 1000}.{high % 1000:03d} (high {high}, low {result.linuxReport.firmwareLo})."
+            )
+            if args.probe:
+                print(
+                    "NewAES returned a 48-byte envelope. State unchanged. Protected session unverified."
+                )
+            elif args.empty_draw:
+                print(
+                    "Protected status, BeginDraw and EndDraw verified. No vectors sent."
+                )
+            else:
+                print("Protected USB status verified. No drawing commands sent.")
+        elif args.plan:
             send_plan(dev, plan, groups, mode)
         dev.send(Message(status=S.riCloseInteraction))
         dev.recv(S.riCloseInteractionSuccess)

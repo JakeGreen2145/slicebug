@@ -40,6 +40,14 @@ def find_maker():
 def exchange(fd, body, timeout=2):
     """Exchange a short, unencrypted Maker frame. Never replay a write."""
     request = struct.pack(">H", len(body)) + body
+    reply = transfer(fd, request, timeout)
+    if reply[2] == 1 and len(reply) >= 8:
+        raise RuntimeError(f"Command 0x{reply[3]:02x} rejected (code {reply[7]}).")
+    return bytes(reply)
+
+
+def transfer(fd, request, timeout, *, allow_protected=False):
+    """Send one complete wire frame and bound the reply before reading its body."""
     if os.write(fd, request) != len(request):
         raise RuntimeError("Incomplete USB write.")
     deadline = time.monotonic() + timeout
@@ -54,15 +62,16 @@ def exchange(fd, body, timeout=2):
             raise RuntimeError("Cricut disconnected during USB read.")
         reply.extend(chunk)
         if len(reply) == 2:
-            size = int.from_bytes(reply, "big") + 2
+            header = int.from_bytes(reply, "big")
+            if header & 0x8000 and not allow_protected:
+                raise RuntimeError("Unexpected encrypted frame.")
+            size = (header & 0x7FFF) + 2
             if not 3 <= size <= 66:
                 raise RuntimeError(
                     "Invalid reply length or unexpected encrypted frame."
                 )
     if len(reply) != size:
         raise RuntimeError("Unexpected response length.")
-    if reply[2] == 1 and len(reply) >= 8:
-        raise RuntimeError(f"Command 0x{reply[3]:02x} rejected (code {reply[7]}).")
     return bytes(reply)
 
 

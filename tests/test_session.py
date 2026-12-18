@@ -1,0 +1,182 @@
+"""Synthetic protocol fixtures. No machine keys or captured envelopes."""
+
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from slicebug.cricut import linux_usb as usb
+from slicebug.cricut import session
+
+# Independent OpenSSL fixtures for the inferred packet layout.
+WRAPPING = b"\xab" * 32
+KEY = bytes(range(32))
+ENVELOPE = bytes.fromhex(
+    "0030 389403b919ad6fcef877bbda48d2f660 c403ec621fb6cace7ad84b9129d092e1 2b6d2803e33ed4edb3c9f99da57cd963"
+)
+STATUS = bytes.fromhex("8010 6a3de128b339d5c9541dd18b97b64edf")
+IDLE = bytes.fromhex("8010 f1f9aa918255593e0f707067e032c339")
+LOADED = bytes.fromhex("8010 54fd11c192894e6610c78ad2a2491209")
+BEGIN = bytes.fromhex("8010 2d22ee8a0d2c955f761824cb0baee245")
+END = bytes.fromhex("8010 4bdac469039a96e626761aca9a1519e3")
+BEGIN_ACK = bytes.fromhex("8010 08c5fce38394f693f3b7e661e07073ae")
+END_ACK = bytes.fromhex("8010 f6a68f99e4bd1e7c291fcfeec31bb809")
+
+
+class SessionCodec(unittest.TestCase):
+    def test_known_packets(self):
+        self.assertEqual(session.unwrap(WRAPPING, ENVELOPE[2:]), KEY)
+        self.assertEqual(session.encode(KEY, session.STATUS), STATUS)
+        self.assertEqual(session.decode(KEY, IDLE), usb.IDLE)
+        self.assertEqual(
+            session.decode(KEY, bytes.fromhex("8010 cf3417bcee4bc1f495985f57bfdd33d6")),
+            usb.IDLE,
+        )
+        self.assertEqual(session.encode(KEY, session.BEGIN), BEGIN)
+        self.assertEqual(session.encode(KEY, session.END), END)
+
+    def test_entire_block_requires_space_for_checksum(self):
+        data = b"X" * 14
+        result = session.encode(KEY, data)
+        self.assertEqual(result[:2], bytes.fromhex("8020"))
+        self.assertEqual(session.decode(KEY, result), b"\0\x0e" + data)
+
+    def test_reject_unprotected_corrupt_or_truncated(self):
+        for reply in (
+            usb.IDLE,
+            b"",
+            IDLE[:-1],
+            b"\x80\x20" + IDLE[2:],
+            IDLE[:-1] + b"\0",
+        ):
+            with self.subTest(length=len(reply)), self.assertRaises(RuntimeError):
+                session.decode(KEY, reply)
+
+    def test_envelope_length_and_offset(self):
+        for data in (b"", bytes(47), bytes(48)):
+            with self.assertRaises(RuntimeError):
+                session.unwrap(WRAPPING, data)
+
+    def test_wire(self):
+        host, machine = socket.socketpair()
+        with host, machine:
+            machine.sendall(IDLE)
+            self.assertEqual(
+                usb.transfer(host.fileno(), STATUS, 1, allow_protected=True), IDLE
+            )
+            self.assertEqual(machine.recv(64), STATUS)
+            machine.sendall(IDLE)
+            with self.assertRaisesRegex(RuntimeError, "encrypted"):
+                usb.exchange(host.fileno(), session.STATUS)
+
+    def test_private_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "test"
+            file.write_bytes(WRAPPING)
+            file.chmod(0o600)
+            self.assertEqual(session.load_wrapping_key(file), WRAPPING)
+            link = file.with_suffix(".link")
+            link.symlink_to(file)
+            with self.assertRaises(OSError):
+                session.load_wrapping_key(link)
+            file.chmod(0o644)
+            with self.assertRaises(RuntimeError):
+                session.load_wrapping_key(file)
+            file.chmod(0o600)
+            file.write_bytes(WRAPPING + b"x")
+            with self.assertRaises(RuntimeError):
+                session.load_wrapping_key(file)
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in [
+            ("poll_status", usb.IDLE),
+            ("axes", (1, 2, 3, 4)),
+            ("buttons", 0),
+            ("transfer", ENVELOPE),
+            ("wait_for_button", None),
+            ("clear_button", None),
+        ]:
+            mock = patch.object(usb, name, return_value=value)
+            setattr(self, name, mock.start())
+            self.addCleanup(mock.stop)
+
+        mock = patch.object(
+            usb, "exchange", return_value=bytes.fromhex("0008 fffeff2f 27b5 0000")
+        )
+        self.firmware = mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_firmware_fields(self):
+        self.assertEqual(session.firmware_version(7), (10165, 0))
+        self.firmware.assert_called_once_with(7, b"\x12\0\0\0")
+
+    def test_unexpected_firmware_layout(self):
+        self.firmware.return_value = b"\0\x06" + bytes(6)
+        with self.assertRaisesRegex(RuntimeError, "firmware response"):
+            session.check(7)
+        self.transfer.assert_not_called()
+
+    def test_probe_discards_opaque_reply(self):
+        self.transfer.return_value = b"\0\x30\x01" + bytes(47)
+        self.assertEqual(session.check(7), (10165, 0))
+        self.transfer.assert_called_once()
+        frame = self.transfer.call_args.args[1]
+        self.assertEqual(len(frame), 51)
+        self.assertEqual(frame[:3], b"\0\x31\xc7")
+        self.assertIn(frame[3], range(2, 14))
+        self.wait_for_button.assert_not_called()
+
+    def test_probe_rejects_changed_axes(self):
+        self.axes.side_effect = [(1, 2, 3, 4), (1, 2, 4, 4)]
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            session.check(7)
+
+    def test_wrong_state_does_not_probe(self):
+        self.poll_status.return_value = usb.LOADED
+        with self.assertRaises(RuntimeError):
+            session.check(7)
+        self.transfer.assert_not_called()
+
+    def test_protected_status_only(self):
+        self.transfer.side_effect = [ENVELOPE, IDLE]
+        session.check(7, WRAPPING)
+        self.assertEqual(self.transfer.call_count, 2)
+        self.assertEqual(self.transfer.call_args.args[1], STATUS)
+
+    def arm(self):
+        self.poll_status.side_effect = [
+            usb.LOADED,
+            usb.GO_PRESSED,
+            usb.LOADED,
+            usb.LOADED,
+        ]
+        self.buttons.side_effect = [0, usb.GO, 0, 0]
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_empty_draw(self, _):
+        self.arm()
+        self.transfer.side_effect = [ENVELOPE, LOADED, BEGIN_ACK, END_ACK, LOADED]
+        session.check(7, WRAPPING, empty_draw=True)
+        self.wait_for_button.assert_called_once_with(7, usb.GO, 90)
+        self.assertEqual(
+            [c.args[1] for c in self.transfer.call_args_list[1:]],
+            [STATUS, BEGIN, END, STATUS],
+        )
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_no_plaintext_fallback_or_retry(self, _):
+        self.arm()
+        self.transfer.side_effect = [ENVELOPE, usb.LOADED]
+        with self.assertRaisesRegex(RuntimeError, "protected response"):
+            session.check(7, WRAPPING, empty_draw=True)
+        self.assertEqual(self.transfer.call_count, 2)
+
+    def test_no_confirmation(self):
+        self.poll_status.return_value = usb.LOADED
+        self.wait_for_button.side_effect = RuntimeError("timeout")
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            session.check(7, WRAPPING, empty_draw=True)
+        self.transfer.assert_not_called()

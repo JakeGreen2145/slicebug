@@ -74,6 +74,10 @@ enum PBInteractionStatus {
   sbTrace = 40002;
   sbReady = 40003;
   sbTraceFinished = 40004;
+  sbSession = 40005;
+  sbChallengeReceived = 40006;
+  sbSessionVerified = 40007;
+  sbEmptyDrawClosed = 40008;
 }
 
 message PBInteractionHandle {
@@ -146,6 +150,8 @@ message SBLinuxReport {
   string error = 6;
   uint32 materialId = 7;
   bytes vectorDigest = 8;
+  uint32 firmwareHi = 9;
+  uint32 firmwareLo = 10;
 }
 
 message PBCommonBridge {

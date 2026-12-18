@@ -28,6 +28,28 @@ def native_register_args(subparsers):
         "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
     )
     device.set_defaults(cmd_handler=native, motion="device")
+    session = subparsers.add_parser(
+        "session", help="Check the stock Maker 3 USB session handshake."
+    )
+    access = session.add_mutually_exclusive_group(required=True)
+    access.add_argument(
+        "--probe",
+        action="store_true",
+        help="Request and discard a fresh session envelope on an idle, unloaded machine.",
+    )
+    access.add_argument(
+        "--wrapping-key-file",
+        help="Check encrypted status with a private, authorized 32-byte device key file.",
+    )
+    session.add_argument(
+        "--empty-draw",
+        action="store_true",
+        help="Also test BeginDraw and EndDraw with a loaded empty mat, empty clamps and a fresh Go press.",
+    )
+    session.add_argument(
+        "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
+    )
+    session.set_defaults(cmd_handler=native, motion="session", trace=False, plan=None)
     for name, help_text in (
         ("mat", "Load or unload an empty 12 × 12 inch mat with the physical arrows."),
         (
@@ -75,7 +97,7 @@ def native_register_args(subparsers):
 def native(args):
     if sys.platform != "linux":
         raise UserError("Native Maker 3 USB control is available on Linux only.")
-    if args.motion == "device":
+    if args.motion in ("device", "session"):
         return device_cli(args)
     import termios
 

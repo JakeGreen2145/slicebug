@@ -14,7 +14,7 @@ from google.protobuf.message import DecodeError
 
 from slicebug.config.keys import Keys
 from slicebug.cricut import linux_usb as usb
-from slicebug.cricut import maker3
+from slicebug.cricut import maker3, session
 from slicebug.cricut.protobufs.Bridge_pb2 import (
     USB_CT,
     PBCricutDeviceSerialized,
@@ -119,13 +119,23 @@ def read_job(channel):
     return strokes
 
 
-def serve(channel, *, allow_trace=False, timeout=90):
+def serve(
+    channel,
+    *,
+    allow_trace=False,
+    timeout=90,
+    session_probe=False,
+    wrapping_key=None,
+    empty_draw=False,
+):
     first = channel.receive()
     if first.status == S.riPing:
         channel.send(S.riPingReply)
         return
     mode = first.interaction
-    if mode not in (S.sbInspect, S.sbTrace, S.riMATCUT):
+    if mode == S.sbSession and not (session_probe or wrapping_key is not None):
+        raise ProtocolError("Session checks disabled.")
+    if mode not in (S.sbInspect, S.sbTrace, S.sbSession, S.riMATCUT):
         raise ProtocolError("Unsupported interaction.")
     if mode == S.sbTrace and not allow_trace:
         raise ProtocolError("Empty-mat trace disabled.")
@@ -166,7 +176,23 @@ def serve(channel, *, allow_trace=False, timeout=90):
         )
         channel.send(S.riDeviceOpenSuccess, linuxReport=report)
         request = channel.receive()
-        if request.status != S.riCloseInteraction:
+        if mode == S.sbSession:
+            if request.status != S.sbSession:
+                raise ProtocolError("Session check was not confirmed.")
+            high, low = session.check(
+                fd, wrapping_key, empty_draw=empty_draw, timeout=timeout
+            )
+            if empty_draw:
+                result = S.sbEmptyDrawClosed
+            elif wrapping_key is not None:
+                result = S.sbSessionVerified
+            else:
+                result = S.sbChallengeReceived
+            channel.send(
+                result, linuxReport=SBLinuxReport(firmwareHi=high, firmwareLo=low)
+            )
+            channel.receive(S.riCloseInteraction)
+        elif request.status != S.riCloseInteraction:
             run_job(channel, mode, request, report, fd, timeout)
     channel.send(S.riCloseInteractionSuccess)
 
@@ -219,7 +245,22 @@ def main():
     parser.add_argument(
         "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
     )
+    access = parser.add_mutually_exclusive_group()
+    access.add_argument(
+        "--session-probe", action="store_true", help="Allow one session envelope check."
+    )
+    access.add_argument(
+        "--wrapping-key-file",
+        help="Private provisioned device key for protected status verification.",
+    )
+    parser.add_argument(
+        "--empty-draw",
+        action="store_true",
+        help="Allow supervised BeginDraw and EndDraw with no vectors.",
+    )
     args = parser.parse_args()
+    if args.empty_draw and not args.wrapping_key_file:
+        parser.error("--empty-draw requires --wrapping-key-file")
     if sys.platform != "linux":
         parser.error("Linux required.")
     import termios
@@ -241,7 +282,16 @@ def main():
                     )
                 key = keys.cricutdevice_request_key
             channel = Channel(sys.stdin.buffer, output, key)
-            serve(channel, allow_trace=args.allow_trace, timeout=args.timeout)
+            serve(
+                channel,
+                allow_trace=args.allow_trace,
+                timeout=args.timeout,
+                session_probe=args.session_probe,
+                wrapping_key=session.load_wrapping_key(args.wrapping_key_file)
+                if args.wrapping_key_file
+                else None,
+                empty_draw=args.empty_draw,
+            )
             return 0
         except KeyboardInterrupt:
             return 130
