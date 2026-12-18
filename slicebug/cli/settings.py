@@ -26,6 +26,11 @@ def settings_register_args(subparsers):
         metavar="PORT",
         help="Registered 127.0.0.1 port for --login (default: automatic).",
     )
+    parser.add_argument(
+        "--callback-pem",
+        metavar="FILE",
+        help="Use a registered HTTPS loopback redirect with a private local certificate and key PEM (Linux).",
+    )
     source.add_argument(
         "--user-settings",
         metavar="FILE",
@@ -53,8 +58,10 @@ def settings_register_args(subparsers):
 
 
 def settings(args):
-    if args.callback_port is not None and args.login is None:
-        raise UserError("--callback-port requires --login.")
+    if (
+        args.callback_port is not None or args.callback_pem is not None
+    ) and args.login is None:
+        raise UserError("Callback options require --login.")
     if args.with_materials and (
         not args.save or (args.login is None and not args.access_token_file)
     ):
@@ -78,7 +85,9 @@ def settings(args):
         fields = bridge_settings.from_file(args.user_settings)
     else:
         token = (
-            oauth.login(args.login, args.callback_port or 0)
+            oauth.login(
+                args.login, args.callback_port or 0, callback_pem=args.callback_pem
+            )
             if args.login is not None
             else bridge_settings.read_token(args.access_token_file)
         )

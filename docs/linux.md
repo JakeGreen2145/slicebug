@@ -143,7 +143,7 @@ The first command checks decoding and protobuf serialization in memory. Only `--
 
 Design Space 10.16.114 uses an authorization code, S256 PKCE and a registered HTTPS callback. Its login bundle defaults to `openid profile email` and adds `offline_access` to support refresh. The API audience is `https://apis.cricut.com/public`. The material request uses the common bearer interceptor. No dedicated material scope was observed. The [OpenID offline_access scope](https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess) concerns refresh tokens. SliceBug caches the received settings themselves.
 
-For an integration with its own Cricut-authorized public native client, use the registered client ID and loopback port. The callback must match `http://127.0.0.1:PORT/callback`. Omit the port option only if the registration allows dynamic ports. The desktop app's registration uses a different callback. A personal account alone does not supply a native client registration.
+For an integration with its own Cricut-authorized public native client, use the registered client ID and loopback port. The default callback is `http://127.0.0.1:PORT/callback` and must match the registration. Omit the port option only if the registration allows dynamic ports. The desktop app's registration uses a different callback. A personal account alone does not supply a native client registration.
 
 ```sh
 slicebug settings --login CLIENT_ID --callback-port PORT --save --with-materials
@@ -151,11 +151,21 @@ slicebug settings --cached
 slicebug list-materials
 ```
 
-The first command opens the system browser for a [native authorization code flow](https://www.rfc-editor.org/rfc/rfc8252.html). It identifies itself as SliceBug, requests only `openid` for the API audience and waits up to five minutes on IPv4 loopback. The CLI uses the access token in memory for one sync, ignores identity and refresh tokens and never reads browser storage. An already authorized bearer token in a user-owned mode 0600 regular file can also be supplied with `--access-token-file FILE` in place of the login and port options. No successful live account grant has been verified. A test exercised the loopback callback with simulated authorization and API responses.
+The first command opens the system browser for a [native authorization code flow](https://www.rfc-editor.org/rfc/rfc8252.html). It identifies itself as SliceBug, requests only `openid` for the API audience and waits up to five minutes on IPv4 loopback. The CLI uses the access token in memory for one sync, ignores identity and refresh tokens and never reads browser storage. An already authorized bearer token in a user-owned mode 0600 regular file can also be supplied with `--access-token-file FILE` in place of the login and port options. No successful live account grant has been verified. Tests exercised HTTP and HTTPS loopback callbacks with simulated authorization and API responses.
 
 Omit `--with-materials` to check just the bridge settings without a machine. Including it reads the single attached Maker 3 serial from Linux sysfs, sends that serial to Cricut's material service and stores a private `maker3` profile for offline lookup. It sends no USB commands. Use a separate `--config-dir` per account and cutter. The sync refuses to replace an unrelated profile manifest. A machine profile contains no new calibration measurements.
 
 `slicebug cut PLAN.json --dry-run --use-cached-settings` checks the saved field alongside the plan. With a compatible external driver, `--use-cached-settings` explicitly selects this field for that job. Use a trusted driver and matching account configuration. A live job still requires a profile and pipe key. The checks establish message formatting only. They cannot authenticate a cutter or enable native tool motion.
+
+### HTTPS callback handling
+
+In Design Space 10.16.114, Electron recognizes the registered HTTPS return in its own browser session. The login window and the startup window coordinate a pending sign-in. The startup window completes authorization through the SDK. An ordinary browser session on Linux does not have that connection to Electron.
+
+SliceBug keeps one pending sign-in in memory. It checks the local host and path, state, expiration and any supplied issuer. It closes the listener before the token exchange and consumes the code and PKCE verifier once, even if the exchange fails. A restart requires a new sign-in.
+
+For a native client registered with `https://127.0.0.1:PORT/callback`, supply `--callback-pem FILE` alongside `--login CLIENT_ID --callback-port PORT`. The Linux listener accepts TLS only when that option is present. The PEM must contain a certificate chain valid for 127.0.0.1 and its unencrypted private key in a regular file owned by you, mode 0600. The browser must already trust the certificate. Do not bypass a certificate warning. SliceBug never changes browser or system trust settings. The port and scheme used in the token exchange match the original redirect.
+
+This option handles SliceBug's own registered callback. It cannot receive a redirect to Cricut's domain or grant access under a Design Space registration. To check the handoff locally, run `python -m unittest discover -s tests -p test_oauth.py`. The test creates a temporary certificate trusted only by its own client, exercises a real loopback TLS connection and simulates the remote services.
 
 ## Materials and the device bridge
 

@@ -1,15 +1,24 @@
 import base64
+import datetime
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
+import ssl
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from http.client import HTTPSConnection
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from slicebug.cli.main import main
 from slicebug.cricut import bridge_settings as api
@@ -46,9 +55,46 @@ def connection(*responses):
     return conn
 
 
-def request(redirect, query, path="/callback", host=None):
+def local_certificate(pem):
+    """Ephemeral test identity, trusted only by this test client."""
+    now = datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017 - Python 3.10
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "SliceBug test")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(minutes=10))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    public = cert.public_bytes(serialization.Encoding.PEM)
+    pem.touch(mode=0o600)
+    pem.write_bytes(
+        public
+        + key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return ssl.create_default_context(cadata=public.decode("ascii"))
+
+
+def request(redirect, query, path="/callback", host=None, *, context=None):
     dest = urlsplit(redirect)
-    conn = http.client.HTTPConnection(dest.hostname, dest.port, timeout=3)
+    if dest.scheme == "https":
+        conn = HTTPSConnection(dest.hostname, dest.port, timeout=3, context=context)
+    else:
+        conn = http.client.HTTPConnection(dest.hostname, dest.port, timeout=3)
     try:
         conn.request(
             "GET",
@@ -76,12 +122,21 @@ class LoginTests(unittest.TestCase):
         self.output = io.StringIO()
         stack.enter_context(redirect_stdout(self.output))
         stack.enter_context(redirect_stderr(self.output))
-        self.https = stack.enter_context(patch("http.client.HTTPSConnection"))
+        # Keep the real TLS client available to exercise the Linux loopback listener.
+        self.https = Mock()
+        remote = SimpleNamespace(
+            client=SimpleNamespace(
+                HTTPSConnection=self.https, HTTPException=http.client.HTTPException
+            )
+        )
+        for module in (oauth, api, machine_sync):
+            stack.enter_context(patch.object(module, "http", remote))
         self.browser = stack.enter_context(
             patch("webbrowser.open", side_effect=self.authorize)
         )
         stack.enter_context(patch.object(oauth, "LOGIN_TIMEOUT", 3))
         self.decline = False
+        self.context = None
 
     def authorize(self, url, new):
         parsed = urlsplit(url)
@@ -104,6 +159,12 @@ class LoginTests(unittest.TestCase):
         redirect = self.query["redirect_uri"]
         state = self.query["state"]
         query = {"code": "private-code", "state": state}
+        if self.context is not None:
+            self.assertEqual(urlsplit(redirect).scheme, "https")
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                request(redirect, query)
+            self.assertEqual(request(redirect, query, context=self.context), 200)
+            return
         if self.decline:
             self.assertEqual(
                 request(redirect, {"state": state, "error": "access_denied"}), 400
@@ -114,6 +175,9 @@ class LoginTests(unittest.TestCase):
             {"state": [state, state]},
             {"code": ["a", "b"]},
             {"iss": "https://invalid.example"},
+            {"error": "access_denied"},
+            {"code": ""},
+            {"iss": [oauth.ISSUER, oauth.ISSUER]},
         ):
             self.assertEqual(request(redirect, {**query, **bad}), 400)
         self.assertEqual(request(redirect, query, path="/elsewhere"), 400)
@@ -125,6 +189,15 @@ class LoginTests(unittest.TestCase):
             main()
 
     def test_end_to_end(self):
+        self.run_sync()
+
+    def test_https_browser_return(self):
+        pem = self.root / "callback.pem"
+        self.context = local_certificate(pem)
+        self.run_sync("--callback-pem", str(pem))
+        self.assertTrue(self.query["redirect_uri"].startswith("https://127.0.0.1:"))
+
+    def run_sync(self, *options):
         discovery = connection((200, PROVIDER))
         exchange = connection(
             (
@@ -151,7 +224,14 @@ class LoginTests(unittest.TestCase):
             ),
             patch("slicebug.cricut.bridge.serial", return_value="FAKE123456"),
         ):
-            self.cli("settings", "--login", "test-native", "--save", "--with-materials")
+            self.cli(
+                "settings",
+                "--login",
+                "test-native",
+                "--save",
+                "--with-materials",
+                *options,
+            )
         self.task.result()
         self.assertEqual(
             [c.args[0] for c in self.https.call_args_list],
@@ -199,6 +279,52 @@ class LoginTests(unittest.TestCase):
             "private-refresh",
         ):
             self.assertNotIn(item, logs)
+
+    def test_reject_unsafe_or_unreadable_certificate_before_login(self):
+        pem = self.root / "callback.pem"
+        pem.write_text("bogus")
+        for mode in (0o644, 0o600):
+            pem.chmod(mode)
+            with self.assertRaises(UserError):
+                oauth.login("test-native", callback_pem=pem)
+        link = self.root / "link"
+        link.symlink_to(pem)
+        with self.assertRaises(UserError):
+            oauth.login("test-native", callback_pem=link)
+        self.https.assert_not_called()
+        self.browser.assert_not_called()
+
+    def test_callback_only_consumed_once_even_on_failed_exchange(self):
+        tx = oauth._Transaction("test-native", 8765, True)
+        target = "/callback?" + urlencode({"state": tx.state, "code": "test-answer"})
+        self.assertFalse(tx.accept(["cricut.com"], target))
+        self.assertFalse(tx.accept([tx.host], target + "#unexpected"))
+        self.assertTrue(tx.accept([tx.host], target))
+        self.assertFalse(tx.accept([tx.host], target))
+        self.https.return_value = connection((400, {}))
+        with self.assertRaisesRegex(UserError, "HTTP 400"):
+            tx.exchange()
+        self.assertFalse(tx.accept([tx.host], target))
+        with self.assertRaisesRegex(UserError, "No pending"):
+            tx.exchange()
+        self.assertIsNone(tx.verifier)
+        self.assertIsNone(tx.code)
+        self.https.assert_called_once()
+
+    def test_delayed_response_cannot_finish_an_expired_or_newer_sign_in(self):
+        tx = oauth._Transaction("test-native", 8765, True)
+        other = oauth._Transaction("test-native", 8765, True)
+        target = "/callback?" + urlencode({"state": tx.state, "code": "test-answer"})
+        self.assertFalse(other.accept([other.host], target))
+        with patch.object(oauth.time, "monotonic", return_value=tx.deadline):
+            self.assertFalse(tx.accept([tx.host], target))
+        self.assertTrue(tx.accept([tx.host], target))
+        with (
+            patch.object(oauth.time, "monotonic", return_value=tx.deadline),
+            self.assertRaises(UserError),
+        ):
+            tx.exchange()
+        self.https.assert_not_called()
 
     def test_declined(self):
         self.decline = True

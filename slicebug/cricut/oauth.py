@@ -4,8 +4,12 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import re
 import secrets
+import ssl
+import stat
+import sys
 import time
 import webbrowser
 from contextlib import closing
@@ -74,6 +78,112 @@ def check_provider():
         raise UserError("Cricut's OAuth configuration does not match this client.")
 
 
+def _tls_context(pem):
+    """Load a user-owned loopback certificate chain and key from one Linux file."""
+    if sys.platform != "linux":
+        raise UserError("HTTPS loopback callbacks currently require Linux.")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        fd = os.open(pem, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise UserError(
+                    "Use a private callback PEM owned by this user (mode 0600)."
+                )
+            # Keep the checked file open and avoid an interactive OpenSSL password prompt.
+            context.load_cert_chain(f"/proc/self/fd/{fd}", password=b"")
+    except (OSError, ValueError):
+        raise UserError("Cannot load the local callback certificate and key.") from None
+    return context
+
+
+class _Transaction:
+    """Only the initiating process owns the verifier and can consume the result."""
+
+    def __init__(self, client_id, port, secure):
+        self.client_id = client_id
+        self.host = f"127.0.0.1:{port}"
+        self.redirect = f"{'https' if secure else 'http'}://{self.host}/callback"
+        self.state = secrets.token_urlsafe(32)
+        self.verifier = secrets.token_urlsafe(32)
+        self.deadline = time.monotonic() + LOGIN_TIMEOUT
+        self.code = None
+        self.denied = False
+
+    def authorization_url(self):
+        digest = hashlib.sha256(self.verifier.encode("ascii")).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+        params = {
+            "client_id": self.client_id,
+            "response_type": "code",
+            "scope": "openid",
+            "redirect_uri": self.redirect,
+            "audience": AUDIENCE,
+            "state": self.state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "appName": "SliceBug",
+            "cricutClient": f"SliceBug@{VERSION}",
+        }
+        return AUTHORIZE + "?" + urlencode(params)
+
+    def accept(self, hosts, target):
+        """Handle a single response for the exact local origin and pending login."""
+        if (
+            self.code is not None
+            or self.denied
+            or self.verifier is None
+            or time.monotonic() >= self.deadline
+        ):
+            return False
+        path, _, query = target.partition("?")
+        if hosts != [self.host] or path != "/callback" or "#" in query:
+            return False
+        try:
+            fields = parse_qs(
+                query,
+                keep_blank_values=True,
+                max_num_fields=16,
+                errors="strict",
+                strict_parsing=True,
+            )
+        except ValueError:
+            return False
+        if (
+            any(len(values) != 1 for values in fields.values())
+            or not secrets.compare_digest(
+                fields.get("state", [""])[0].encode(), self.state.encode()
+            )
+            or fields.get("iss", [ISSUER]) != [ISSUER]
+            or ("code" in fields) == ("error" in fields)
+        ):
+            return False
+        if "error" in fields:
+            self.denied = bool(fields["error"][0])
+            return self.denied
+        code = fields["code"][0]
+        if not re.fullmatch(r"[!-~]{1,4096}", code):
+            return False
+        self.code = code
+        return True
+
+    def exchange(self):
+        if self.denied:
+            raise UserError("Cricut sign-in was declined or cancelled.")
+        if not self.code or not self.verifier or time.monotonic() >= self.deadline:
+            raise UserError("No pending Cricut sign-in to complete.")
+        # Consume before sending, including on a network failure.
+        code, verifier = self.code, self.verifier
+        self.code = self.verifier = None
+        return _exchange(self.client_id, self.redirect, code, verifier)
+
+
 class _Callback(BaseHTTPRequestHandler):
     # A callback URL can contain short-lived credentials. Never log the request.
     timeout = 2
@@ -94,90 +204,69 @@ class _Callback(BaseHTTPRequestHandler):
         self.wfile.write(text)
 
     def do_GET(self):
-        path, _, query = self.path.partition("?")
-        expected_host = f"127.0.0.1:{self.server.server_port}"
-        try:
-            fields = parse_qs(
-                query, keep_blank_values=True, max_num_fields=16, errors="strict"
-            )
-        except ValueError:
-            fields = {}
-        if (
-            self.headers.get_all("Host") != [expected_host]
-            or path != "/callback"
-            or len(fields.get("state", [])) != 1
-            or not secrets.compare_digest(
-                fields["state"][0].encode(), self.server.state.encode()
-            )
-            or fields.get("iss", [ISSUER]) != [ISSUER]
-        ):
+        pending = self.server.pending
+        if not pending.accept(self.headers.get_all("Host"), self.path):
             self._reply(400, b"Unrecognized sign-in request.")
-            return
-        if "error" in fields:
-            self.server.denied = True
+        elif pending.denied:
             self._reply(400, b"Sign-in declined. Return to SliceBug.")
-            return
-        codes = fields.get("code", [])
-        if len(codes) != 1 or not re.fullmatch(r"[!-~]{1,4096}", codes[0]):
-            self._reply(400, b"Invalid authorization response.")
-            return
-        self.server.code = codes[0]
-        self._reply(200, b"Response received. Close this tab and check SliceBug.")
+        else:
+            self._reply(200, b"Response received. Close this tab and check SliceBug.")
 
 
 class _Receiver(HTTPServer):
     allow_reuse_address = False
-    code = None
-    denied = False
+
+    def __init__(self, client_id, port, context):
+        self.context = context
+        super().__init__(("127.0.0.1", port), _Callback)
+        self.pending = _Transaction(client_id, self.server_port, context is not None)
+
+    def get_request(self):
+        sock, address = super().get_request()
+        if self.context:
+            # Bound each handshake separately so an idle connection cannot block login.
+            sock.settimeout(min(2, max(0.01, self.pending.deadline - time.monotonic())))
+            try:
+                sock = self.context.wrap_socket(sock, server_side=True)
+            except OSError:
+                sock.close()
+                raise
+        return sock, address
 
     def handle_error(self, request, client_address):
-        # A disconnected client must not cause a traceback containing request data.
+        # Do not print request data on disconnected clients.
         pass
 
     def receive(self):
-        deadline = time.monotonic() + LOGIN_TIMEOUT
-        while not self.denied and self.code is None:
-            self.timeout = deadline - time.monotonic()
+        while not self.pending.denied and self.pending.code is None:
+            self.timeout = self.pending.deadline - time.monotonic()
             if self.timeout <= 0:
                 raise UserError("Timed out waiting for Cricut sign-in.")
             self.handle_request()
-        if self.denied:
-            raise UserError("Cricut sign-in was declined or cancelled.")
-        return self.code
+        return self.pending
 
 
-def login(client_id, port=0):
-    """Use an external browser and a loopback redirect with S256 PKCE."""
+def login(client_id, port=0, *, callback_pem=None):
+    """Use the system browser and a one-shot local HTTP or HTTPS redirect."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", client_id):
         raise UserError("Expected a registered public OAuth client ID.")
     if port != 0 and not 1024 <= port <= 65535:
         raise UserError("Use a callback port from 1024 to 65535, or 0 for automatic.")
+    context = _tls_context(callback_pem) if callback_pem is not None else None
     check_provider()
-    verifier = secrets.token_urlsafe(32)
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    with _Receiver(("127.0.0.1", port), _Callback) as receiver:
-        receiver.state = secrets.token_urlsafe(32)
-        redirect = f"http://127.0.0.1:{receiver.server_port}/callback"
-        params = {
-            "client_id": client_id,
-            "response_type": "code",
-            "scope": "openid",
-            "redirect_uri": redirect,
-            "audience": AUDIENCE,
-            "state": receiver.state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "appName": "SliceBug",
-            "cricutClient": f"SliceBug@{VERSION}",
-        }
+    with _Receiver(client_id, port, context) as receiver:
         print(
             "Complete sign-in at auth.cricut.com in your browser. Waiting up to five minutes.",
             flush=True,
         )
-        if not webbrowser.open(AUTHORIZE + "?" + urlencode(params), new=2):
+        if not webbrowser.open(receiver.pending.authorization_url(), new=2):
             raise UserError("Could not open the system browser for Cricut sign-in.")
-        code = receiver.receive()
+        pending = receiver.receive()
+    # Stop listening before contacting the issuer.
+    return pending.exchange()
+
+
+def _exchange(client_id, redirect, code, verifier):
     result = _request(
         TOKEN_PATH,
         {
