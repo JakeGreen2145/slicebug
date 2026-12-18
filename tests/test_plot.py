@@ -25,6 +25,12 @@ class PlotTests(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[1] / "examples" / "maker3-lines.json"
         self.plan = Plan.from_json(json.loads(path.read_text()))
+        confirm = patch(
+            "builtins.input",
+            side_effect=lambda prompt: prompt.split("type ")[1].split()[0],
+        )
+        self.confirm = confirm.start()
+        self.addCleanup(confirm.stop)
         self.profile = Mock()
         self.profile.calibration_for_tool.return_value = None
         tools = {}
@@ -291,6 +297,10 @@ class PlotTests(unittest.TestCase):
         plan = Plan.from_json(json.loads(path.read_text()))
         jobs = plot.prepare_jobs(plan, self.profile)
         self.assertEqual(plan.material.cricut_api_global_id, 19)
+        self.assertEqual((plan.material.width, plan.material.height), (8.5, 14))
+        with patch.object(usb, "exchange", side_effect=table):
+            for job in jobs:
+                self.assertEqual(job.setup(7)[0][4:6], bytes([12, 24]))
         self.assertEqual(
             [j.tool for j in jobs], ["scoring_stylus", "pen", "pen", "fine_point_blade"]
         )
@@ -311,3 +321,25 @@ class PlotTests(unittest.TestCase):
         blade.steps[1].points = [(144, 720)]
         with self.assertRaisesRegex(UserError, "24 inches"):
             plot.prepare_jobs(self.plan, self.profile)
+
+    @patch.object(plot.offline, "check")
+    @patch.object(plot.maker3, "check_loaded")
+    @patch.object(usb, "exchange", side_effect=table)
+    def test_tool_change_must_be_confirmed_before_next_go(self, exchange, loaded, run):
+        jobs = plot.prepare_jobs(self.plan, self.profile)
+        for answer in ("", "3", EOFError()):
+            self.confirm.side_effect = [answer]
+            run.reset_mock()
+            with self.assertRaisesRegex(UserError, "Stopped before stage 2"):
+                plot.execute(7, "root", "test", jobs, check=False, timeout=90)
+            run.assert_called_once_with(7, "root", "test", job=jobs[0], timeout=90)
+
+    def test_legal_sheet_rejects_short_mat(self):
+        self.plan.material.height = 14
+        self.plan.paths[0].steps[0].points = [(144, 936)]
+        with self.assertRaises(UserError):
+            plot.prepare_jobs(self.plan, self.profile)
+        self.plan.mat.height = 24
+        self.assertEqual(
+            plot.prepare(self.plan, self.profile, "pen").strokes[0].points[0], (2, 13)
+        )

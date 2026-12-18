@@ -30,7 +30,7 @@ def native_register_args(subparsers):
     device.set_defaults(cmd_handler=native, motion="device")
     plot = subparsers.add_parser(
         "plot",
-        help="Run supervised cardstock jobs on a loaded 12 × 12 mat.",
+        help="Run supervised cardstock jobs on a loaded 12 × 12 or 12 × 24 mat.",
     )
     plot.add_argument("plan", type=argparse.FileType("r"))
     selection = plot.add_mutually_exclusive_group(required=True)
@@ -99,7 +99,10 @@ def native_register_args(subparsers):
     )
     session.set_defaults(cmd_handler=native, motion="session", trace=False, plan=None)
     for name, help_text in (
-        ("mat", "Load or unload a 12 × 12 inch mat with the physical arrows."),
+        (
+            "mat",
+            "Load or unload a 12 × 12 or 12 × 24 inch mat with the physical arrows.",
+        ),
         (
             "move",
             "Move to one or more absolute X Y pairs in inches on an empty 12 × 12 inch mat. Confirm with Go.",
@@ -127,6 +130,13 @@ def native_register_args(subparsers):
             ),
         )
         if name == "mat":
+            command.add_argument(
+                "--mat-height",
+                type=int,
+                choices=(12, 24),
+                default=12,
+                help="Mat length in inches (default: 12).",
+            )
             command.add_argument(
                 "--cardstock",
                 action="store_true",
@@ -169,7 +179,11 @@ def native(args):
                 return plot.run(port, fd, args)
             if args.motion == "mat":
                 return maker3.feed_mat(
-                    fd, args.action, args.timeout, cardstock=args.cardstock
+                    fd,
+                    args.action,
+                    args.timeout,
+                    cardstock=args.cardstock,
+                    mat_height=args.mat_height,
                 )
             if args.motion == "move":
                 return maker3.move(fd, points, args.timeout)

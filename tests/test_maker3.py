@@ -92,6 +92,17 @@ class Maker3Tests(TestCase):
             ),
         )
 
+    def test_long_mat(self):
+        setup = SETUP.copy()
+        setup[3] = ("11004140000041c000000000000000000000", MATERIAL[1])
+        self.assertIn(
+            "Mat loaded",
+            self.replay(
+                "mat load --cardstock --mat-height 24",
+                setup + [UP, IDLE, LOAD, LOADED, LOADED, DARK, CLEAR_LOAD, UP, axes()],
+            ),
+        )
+
     def test_unload(self):
         self.assertIn(
             "Mat unloaded",

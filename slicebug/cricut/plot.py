@@ -70,13 +70,20 @@ class Job:
     passes: int
     strokes: tuple
     speed: bytes
+    mat_height: int
     empty_clamps: bool = False
 
     def setup(self, fd):
         selector, clamp, _ = TOOLS[self.tool]
         count = pressure_count(fd, clamp, self.grams)
         state = struct.pack(
-            ">BBxxBB4xBH", 0x30, 0x89 if clamp == "A" else 0x08, 12, 12, selector, count
+            ">BBxxBB4xBH",
+            0x30,
+            0x89 if clamp == "A" else 0x08,
+            12,
+            self.mat_height,
+            selector,
+            count,
         )
         # Standard tools only. No rotary/knife blade compensation or CPR.
         tool = struct.pack(">BBBfff5x", 0x3E, 0, 0, 0, 0, 0)
@@ -97,7 +104,9 @@ class Job:
         )
         if self.tool == "pen" and not self.empty_clamps:
             label += f" ({self.strokes[0].color})"
-        print(f"{self.material}, {label}, {self.grams} g, {self.passes} pass(es).")
+        print(
+            f"12 × {self.mat_height} mat, {self.material}, {label}, {self.grams} g, {self.passes} pass(es)."
+        )
         print(
             f"{len(self.strokes)} stroke(s), X {min(x):g}–{max(x):g}, Y {min(y):g}–{max(y):g} inches.",
             flush=True,
@@ -126,8 +135,13 @@ def speed_state(mode):
 
 def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
     """Validate the entire selection before arming the first stage."""
-    if plan.mat.height != 12 or plan.material.cricut_api_global_id not in CARDSTOCK:
-        raise UserError("Use a 12 × 12 mat and light, medium or heavy cardstock.")
+    if (
+        plan.mat.height not in (12, 24)
+        or plan.material.cricut_api_global_id not in CARDSTOCK
+    ):
+        raise UserError(
+            "Use a 12 × 12 or 12 × 24 mat and light, medium or heavy cardstock."
+        )
     groups, material = preflight(plan, profile)
     jobs = []
     for tool, paths in groups:
@@ -151,9 +165,7 @@ def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
                 "Use --all-tools to pause between pen colors or split the plan."
             )
         for batch in colors.values():
-            jobs.append(
-                _stage(plan.material, material, profile, tool, batch, empty_clamps)
-            )
+            jobs.append(_stage(plan, material, profile, tool, batch, empty_clamps))
     if not jobs:
         raise UserError("Requested tool is absent or unsupported.")
     return jobs
@@ -166,7 +178,9 @@ def prepare(plan, profile, name, *, empty_clamps=False):
     return prepare_jobs(plan, profile, name, empty_clamps=empty_clamps)[0]
 
 
-def _stage(m, material, profile, tool, paths, empty_clamps):
+def _stage(plan, material, profile, tool, paths, empty_clamps):
+    m = plan.material
+    height = int(plan.mat.height)
     name = tool.name
     mode = material.tools[tool.cricut_api_name].pb_tool.precisionMode
     if not (
@@ -179,13 +193,13 @@ def _stage(m, material, profile, tool, paths, empty_clamps):
     if any(
         not (
             1.25 <= x <= min(11, m.width - 0.25)
-            and 1.25 <= y <= min(11, m.height - 0.25)
+            and 1.25 <= y <= min(height - 1, m.height - 0.25)
         )
         for s in strokes
         for x, y in s.points
     ):
         raise UserError(
-            "Keep paths within 1.25–11 inches and 0.25 inch inside the stock."
+            f"Keep X within 1.25–11 and Y within 1.25–{height - 1} inches and 0.25 inch inside the stock."
         )
     if (
         sum(len(s.points) for s in strokes) * mode.multiPass > 64
@@ -201,6 +215,7 @@ def _stage(m, material, profile, tool, paths, empty_clamps):
         mode.multiPass,
         strokes,
         speed_state(mode),
+        height,
         empty_clamps,
     )
 
@@ -273,6 +288,19 @@ def execute(fd, root, device, jobs, *, check, timeout):
             )
         print(f"Stage {index} of {len(jobs)}")
         job.describe()
+        if index > 1:
+            # A Go event proves only a button press, not a tool change.
+            # Do not arm the next stage while the operator is still swapping.
+            try:
+                answer = input(
+                    f"Check the tools and type {index} to arm stage {index}, or Enter to cancel: "
+                )
+            except EOFError:
+                answer = ""
+            if answer.strip() != str(index):
+                raise UserError(
+                    f"Stopped before stage {index}. No further commands sent."
+                )
         offline.check(fd, root, device, job=job, timeout=timeout)
         maker3.check_loaded(fd)
         print(

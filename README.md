@@ -19,6 +19,7 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 | `slicebug plot PLAN.json --all-tools` | [Score, draw and cut on one loaded mat](docs/linux.md#multi-tool-folding-card) with a fresh physical Go press per stage |
 | `slicebug status` | Read position, buttons and mat state |
 | `slicebug mat load` | Prepare an empty 12 × 12 inch mat for a physical Load press |
+| `slicebug mat load --cardstock --mat-height 24` | Prepare a [12 × 24 mat with legal-size cover stock](docs/linux.md#two-color-test-on-80-lb-cover) |
 | `slicebug move 6 4 8 3` | Move to X 6, Y 4 then X 8, Y 3 in inches after a physical Go press |
 | `slicebug mat unload` | Request and verify mat release with the physical arrows |
 | `slicebug home-z` | Home the empty clamps vertically with the mat removed |

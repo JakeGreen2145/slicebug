@@ -14,7 +14,9 @@ TOLERANCE = 0.025
 FEED_TIMEOUT = 20
 
 
-def feed_mat(fd, action, timeout, *, cardstock=False):
+def feed_mat(fd, action, timeout, *, cardstock=False, mat_height=12):
+    if mat_height not in (12, 24):
+        raise UserError("Use a 12 × 12 or 12 × 24 mat.")
     before, target = {"load": (usb.IDLE, usb.LOADED), "unload": (usb.LOADED, usb.IDLE)}[
         action
     ]
@@ -24,9 +26,9 @@ def feed_mat(fd, action, timeout, *, cardstock=False):
         )
     print(
         (
-            "Use a 12 × 12 mat with flat, secured cardstock. Secure any installed tools and close both clamps. "
+            f"Use a 12 × {mat_height} mat with flat, secured cardstock. Secure any installed tools and close both clamps. "
             if cardstock
-            else "Use an empty 12 × 12 inch mat. Empty and close both clamps. "
+            else f"Use an empty 12 × {mat_height} inch mat. Empty and close both clamps. "
         )
         + "Open the lid and tray and clear both sides of the rollers.",
         flush=True,
@@ -34,7 +36,7 @@ def feed_mat(fd, action, timeout, *, cardstock=False):
     usb.clear_button(fd, usb.LOAD)
     if action == "load":
         # Normal mat, width, height and zero X/Y offsets, then enable sensing.
-        usb.acknowledged(fd, struct.pack(">BBffff", 0x11, 0, 12, 12, 0, 0))
+        usb.acknowledged(fd, struct.pack(">BBffff", 0x11, 0, 12, mat_height, 0, 0))
         usb.acknowledged(fd, b"\xed\x02")
         print("Align the mat under the guides against the rollers.", flush=True)
     if usb.poll_status(fd) != before or usb.buttons(fd):
