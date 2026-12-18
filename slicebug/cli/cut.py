@@ -1,9 +1,7 @@
 import argparse
 import json
-import math
 
 from slicebug.cricut.device_plugin import DevicePlugin
-from slicebug.cricut.material_settings import MaterialSettings
 from slicebug.cricut.protobufs.Bridge_pb2 import (
     PBBridgeSelectedTools,
     PBCommonBridge,
@@ -23,9 +21,10 @@ from slicebug.exceptions import ProtocolError, UserError
 from slicebug.plan.group_paths import (
     first_pen_path_in_group,
     first_tool_in_group,
-    group_and_order_paths,
 )
-from slicebug.plan.plan import PLAN_DPI, Plan, PlanPathOp, PlanPathStep
+from slicebug.plan.plan import Plan, PlanPathStep
+from slicebug.plan.preflight import preflight
+from slicebug.plan.toolpaths import compile_strokes
 
 
 def cut_register_args(subparsers):
@@ -57,7 +56,9 @@ def plan_tool_info(config, material, grouped_paths):
             PBToolInfo(
                 tool=tool.cricut_pb_tool_type,
                 line=tool.cricut_pb_art_type,
-                toolFromApi=material.tools[tool.cricut_api_name].pb_tool,
+                toolFromApi=material.tools[tool.cricut_api_name].pb_tool
+                if material
+                else None,
             )
         )
 
@@ -80,12 +81,14 @@ def plan_mat_path_data(config, plan, grouped_paths):
     paths = []
 
     for tool, tool_paths in grouped_paths:
-        calibration = config.profile.calibration_for_tool(tool)
+        calibration = config.profile.calibration_for_tool(tool) if config else None
 
         for path in tool_paths:
             calibrated_steps = []
             for step in path.steps:
-                calibrated_steps.append(step_apply_calibration(step, calibration))
+                calibrated_steps.append(
+                    step_apply_calibration(step, calibration) if calibration else step
+                )
 
             path_data = " ".join(step.to_svg() for step in calibrated_steps)
 
@@ -107,62 +110,6 @@ def plan_mat_path_data(config, plan, grouped_paths):
         ),
         imageData=paths,
     )
-
-
-def preflight(plan, profile):
-    m = plan.material
-    if (
-        not plan.paths
-        or m.cricut_api_global_id <= 0
-        or not 0 < m.width <= min(plan.mat.width, 12) + 1e-6
-        or not 0 < m.height <= plan.mat.height + 1e-6
-        or plan.mat.height not in (12, 24)
-        or plan.mat.width not in (12, 13)
-    ):
-        raise UserError("Invalid material, mat dimensions or empty plan.")
-    groups = group_and_order_paths(plan)
-    for tool, paths in groups:
-        offset = profile.calibration_for_tool(tool) if profile else None
-        for path in paths:
-            if (
-                not path.steps
-                or path.steps[0].op != PlanPathOp.MOVE_TO
-                or not any(
-                    s.op in (PlanPathOp.LINE_TO, PlanPathOp.CURVE_TO)
-                    for s in path.steps
-                )
-            ):
-                raise UserError(
-                    "A path must begin with a move and contain a line or curve."
-                )
-            for step in path.steps:
-                if len(step.points) != step.op.point_count():
-                    raise UserError(f"Wrong number of points for {step.op.value}.")
-                for x, y in step.points:
-                    if offset:
-                        x, y = x + offset.x, y + offset.y
-                    if not (
-                        math.isfinite(x)
-                        and math.isfinite(y)
-                        and 0 <= x <= m.width * PLAN_DPI + 1e-6
-                        and 0 <= y <= m.height * PLAN_DPI + 1e-6
-                    ):
-                        raise UserError(
-                            f"{tool.name} has a point outside the material."
-                        )
-
-    if profile is None:
-        return groups, None
-    settings = MaterialSettings.load(profile.material_settings_path())
-    material = settings.materials.get(m.cricut_api_global_id)
-    if material is None:
-        raise UserError(
-            f"Unknown material {m.cricut_api_global_id}. Run slicebug list-materials."
-        )
-    for tool, _ in groups:
-        if tool.cricut_api_name not in material.tools:
-            raise UserError(f"Material {material.name} lacks {tool.name}.")
-    return groups, material
 
 
 def cut_inner(config, dev, plan, grouped_paths, material):
@@ -382,6 +329,19 @@ def cut(args, config):
         print(
             f"Mat height {plan.mat.height:g} in. Material ID {plan.material.cricut_api_global_id}."
         )
+        installed = {}
+        strokes = compile_strokes(groups, config.profile)
+        print(
+            f"{len(strokes)} strokes, {sum(s.length for s in strokes):.3f} in of tool contact before any repeat passes."
+        )
+        for stroke in strokes:
+            label = stroke.tool + (f" {stroke.color}" if stroke.color else "")
+            previous = installed.get(stroke.clamp)
+            if previous and previous != label:
+                print(
+                    f"Tool change in clamp {stroke.clamp} from {previous} to {label}."
+                )
+            installed[stroke.clamp] = label
         for tool, paths in groups:
             print(f"Clamp {tool.head_type.name}: {tool.name} ({len(paths)} paths)")
         if material is None:

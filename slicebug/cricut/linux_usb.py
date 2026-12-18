@@ -15,7 +15,7 @@ LOAD = 4
 GO = 2
 
 
-def find_maker():
+def maker_ports():
     ports = []
     for tty in Path("/sys/class/tty").glob("ttyACM*"):
         usb = (tty / "device").resolve().parent
@@ -27,6 +27,11 @@ def find_maker():
             continue
         if ids == ["20d3", "0028"]:
             ports.append(Path("/dev") / tty.name)
+    return ports
+
+
+def find_maker():
+    ports = maker_ports()
     if len(ports) != 1:
         raise RuntimeError(f"Expected one USB Maker 3 (20d3:0028), found {len(ports)}.")
     return ports[0]

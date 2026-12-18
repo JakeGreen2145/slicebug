@@ -68,6 +68,12 @@ enum PBInteractionStatus {
   riMATCUTThetaBacklashProgress = 728;
   riOPENDEVICEGetAnalyticMachineSummary = 1207;
   riOPENDEVICESetAnalyticMachineSummary = 1208;
+
+  // Fork-only requests and results. Never substitute a trace for riMATCUT.
+  sbInspect = 40001;
+  sbTrace = 40002;
+  sbReady = 40003;
+  sbTraceFinished = 40004;
 }
 
 message PBInteractionHandle {
@@ -131,7 +137,19 @@ message PBMaterialSelected {
   double matWidth = 12;
 }
 
+message SBLinuxReport {
+  bytes machineStatus = 1;
+  repeated float axes = 2;
+  uint32 buttons = 3;
+  uint32 strokes = 4;
+  uint32 positions = 5;
+  string error = 6;
+  uint32 materialId = 7;
+  bytes vectorDigest = 8;
+}
+
 message PBCommonBridge {
+  SBLinuxReport linuxReport = 40001;
   PBInteractionHandle handle = 2;
   PBInteractionStatus interaction = 3;
   PBInteractionStatus status = 6;

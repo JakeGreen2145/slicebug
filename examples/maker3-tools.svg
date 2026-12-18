@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="6in" height="6in" viewBox="0 0 432 432">
+  <g fill="none" stroke-width="1">
+    <path id="fold" stroke="#ff0000" d="M216 165 V267"/>
+    <path id="check" stroke="#0000ff" d="M243 216 L256 229 L279 199"/>
+    <path id="outline" stroke="#000000" d="M126 162 H306 V270 H126 Z"/>
+  </g>
+</svg>

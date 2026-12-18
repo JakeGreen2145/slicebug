@@ -76,6 +76,33 @@ Map each desired stroke color explicitly. Unmapped strokes are skipped. Material
 
 `slicebug cut PLAN.json --dry-run` validates path structure, sheet bounds and tool grouping offline. If a profile is selected, it also checks material and tool availability, applies calibration to the bounds check and serializes the tool and path messages. It never launches the driver. A successful dry run cannot establish safe pressure, tool fit or registration.
 
+## Native device bridge
+
+Run `slicebug device` to inspect one connected USB Maker 3 through the Linux subprocess. It reports status, panel buttons and four axis readings. No Wine, Windows executable, account data or machine profile is needed. The native bridge supports the SliceBug framing and part of the interaction protocol. It stops a live MATCUT request before loading because the stock tool session is still unavailable.
+
+To exercise the job parser and geometry compiler with no motion, run the following from the checkout. Planning requires the SVG converter installed by `slicebug bootstrap`. Material ID 19 is a placeholder for the example.
+
+```sh
+slicebug plan examples/maker3-tools.svg proof.json --material 19 \
+  --map 0000ff:pen --map ff0000:scoring_stylus --map 000000:fine_point_blade
+slicebug cut proof.json --dry-run
+slicebug device proof.json
+```
+
+The example has a fold, a pen mark and a closed contour. The dry run reports the clamp A change from scoring stylus to pen. The device command sends mat, tool and image messages through the local pipe. The subprocess validates them, flattens curves and calculates a digest over unframed travel and line records. Expect three strokes and ten positions. This check cannot verify material compatibility, pressure, calibration, blade offset or actual tool contact.
+
+### Optional empty-mat rehearsal
+
+Read [mat feed and XY travel](#mat-feed-and-xy-travel) first. Remove all tools and material, close both empty clamps, open the lid and tray, and clear the entire carriage and mat path. Stay at the machine. Run `slicebug device proof.json --trace` only for an empty 12 × 12 inch mat. The bridge checks every coordinate against the 1.25–11 inch range before arming. If unloaded, guide the mat into place and press the flashing arrows. Stand clear and press flashing Go once for all points. Wait for the arrows to flash again and press once to unload. A timeout or error may leave the mat loaded. Inspect the machine before continuing.
+
+The rehearsal uses optical travel. It never sends the offline drawing records. It has simulated integration coverage and uses hardware-tested load, move and unload routines. The complete combined sequence still needs supervised verification.
+
+### Protocol scope
+
+The local launcher hands a random one-use key to its private child pipe. This only supplies the encrypted request framing used by SliceBug. Responses carry the normal length prefix and plain protobuf data. The fork reserves statuses 40001–40004 for inspection and trace, plus field 40001 for its report. Trace requires both explicit process opt-in and the physical panel. It cannot be selected by a normal cut request and never returns cut success.
+
+Static checks against the Windows 10.16.114 helpers matched the existing 101 field numbers, kinds and cardinalities and 66 interaction statuses. The single-vector serializer converts 72-point coordinates to inches, then packs a type and two little-endian floats after the command byte. The stock cutter previously rejected opening a plain drawing session with error 72. Tool settings, speed, pressure and protected session handling are separate from geometry.
+
 ## Materials and the device bridge
 
 If you already have a working SliceBug configuration, use a private local copy with `slicebug --config-dir /path/to/.slicebug list-materials`. The global options `--config-dir` and `--profile` go before the subcommand. The default directory is `~/.slicebug`. Keep profiles, keys and vendor software private and outside Git.

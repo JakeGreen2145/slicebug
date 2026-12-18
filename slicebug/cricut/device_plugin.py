@@ -1,7 +1,7 @@
-from cryptography.hazmat.primitives.padding import PKCS7
 from cryptography.hazmat.primitives.ciphers import Cipher
 from cryptography.hazmat.primitives.ciphers.algorithms import AES
 from cryptography.hazmat.primitives.ciphers.modes import ECB
+from cryptography.hazmat.primitives.padding import PKCS7
 
 from slicebug.cricut.base_plugin import BasePlugin
 from slicebug.cricut.protobufs.Bridge_pb2 import PBCommonBridge
@@ -29,6 +29,8 @@ class DevicePlugin(BasePlugin):
     def recv(self, expect=None):
         message = self._recv()
 
+        if message.linuxReport.error:
+            raise ProtocolError(message.linuxReport.error)
         if (expect is not None) and (message.status != expect):
             raise ProtocolError(
                 f"incorrect message status: expected {expect}, got {message.status}"

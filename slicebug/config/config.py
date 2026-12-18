@@ -66,6 +66,8 @@ class Config:
             executable = shutil.which(driver)
             if executable is None:
                 raise UserError(f"Cannot run device bridge: {driver}")
+            if os.path.basename(executable) == "slicebug-device":
+                return [executable, "--config-dir", self.config_root]
             return [executable]
 
         path = os.path.join(self.plugin_root(), "device-common", "CricutDevice.exe")

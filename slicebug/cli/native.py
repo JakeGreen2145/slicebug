@@ -1,7 +1,9 @@
-"""Native Linux USB commands, independent of the job bridge and profiles."""
+"""Native Linux USB commands, including the local device bridge."""
 
+import argparse
 import sys
 
+from slicebug.cli.device import device_cli
 from slicebug.cricut import linux_usb as usb
 from slicebug.cricut import maker3
 from slicebug.exceptions import UserError
@@ -12,6 +14,20 @@ def native_register_args(subparsers):
         "status", help="Read USB Maker 3 status on Linux without moving the cutter."
     )
     check.set_defaults(cmd_handler=native, motion=None)
+    device = subparsers.add_parser(
+        "device",
+        help="Inspect a Maker 3 and optionally compile a plan through the native bridge.",
+    )
+    device.add_argument("plan", nargs="?", type=argparse.FileType("r"))
+    device.add_argument(
+        "--trace",
+        action="store_true",
+        help="Rehearse XY on an empty 12 × 12 mat with both clamps empty. Requires physical button presses.",
+    )
+    device.add_argument(
+        "--timeout", type=int, choices=range(1, 301), metavar="SECONDS", default=90
+    )
+    device.set_defaults(cmd_handler=native, motion="device")
     for name, help_text in (
         ("mat", "Load or unload an empty 12 × 12 inch mat with the physical arrows."),
         (
@@ -59,6 +75,8 @@ def native_register_args(subparsers):
 def native(args):
     if sys.platform != "linux":
         raise UserError("Native Maker 3 USB control is available on Linux only.")
+    if args.motion == "device":
+        return device_cli(args)
     import termios
 
     if args.motion == "move":

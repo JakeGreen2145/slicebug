@@ -29,6 +29,11 @@ setup(
     packages=find_namespace_packages(include=["slicebug", "slicebug.*"]),
     python_requires=">=3.10",
     install_requires=["cryptography>=39", "protobuf==3.19.4"],
-    entry_points={"console_scripts": ["slicebug = slicebug.cli.main:main"]},
+    entry_points={
+        "console_scripts": [
+            "slicebug = slicebug.cli.main:main",
+            "slicebug-device = slicebug.cricut.bridge:main",
+        ]
+    },
     **freeze,
 )
