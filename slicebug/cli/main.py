@@ -7,9 +7,9 @@ from slicebug.cli.bootstrap import bootstrap_register_args
 from slicebug.cli.cut import cut_register_args
 from slicebug.cli.list_materials import list_materials_register_args
 from slicebug.cli.list_tools import list_tools_register_args
+from slicebug.cli.native import native, native_register_args
 from slicebug.cli.plan import plan_register_args
 from slicebug.config.config import Config
-from slicebug.cricut.linux_usb import native
 from slicebug.exceptions import ProtocolError, UserError
 from slicebug.version import VERSION
 
@@ -25,33 +25,7 @@ def main():
         help="Private SliceBug configuration directory (default: %(default)s)",
     )
     subparsers = parser.add_subparsers()
-    check = subparsers.add_parser(
-        "status", help="Read USB Maker 3 status on Linux without moving the cutter."
-    )
-    check.set_defaults(cmd_handler=native, motion=None)
-    for name, help_text in (
-        ("home-z", "Home the empty Maker 3 clamps vertically."),
-        (
-            "tool-check",
-            "Run the Maker 3 tool check. The carriage travels sideways and clamp B lowers.",
-        ),
-    ):
-        command = subparsers.add_parser(
-            name,
-            help=help_text,
-            description=help_text
-            + " Remove the mat and tools, close the empty clamps, open the lid and tray, and keep clear. Tap the flashing Load button to authorize one cycle.",
-        )
-        command.add_argument(
-            "--timeout",
-            type=int,
-            choices=range(1, 301),
-            metavar="SECONDS",
-            default=90,
-            help="Wait 1-300 seconds for the physical Load button (default: %(default)s).",
-        )
-        command.set_defaults(cmd_handler=native, motion=name)
-
+    native_register_args(subparsers)
     bootstrap_register_args(subparsers)
     list_materials_register_args(subparsers)
     list_tools_register_args(subparsers)

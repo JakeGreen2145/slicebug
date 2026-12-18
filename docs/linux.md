@@ -22,6 +22,34 @@ sudo udevadm control --reload-rules
 
 A real Maker 3 replied to `00 04 60 00 00 00` with `00 09 60 68 00 00 00 00 00 00 00`. See the community notes on [framing](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/docs/protocol.md) and [command IDs](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/crates/cricut-proto/src/commands.rs). This confirms two-way communication. The CLI shows the apparent mat-loaded bit for diagnostics. Verify material and tool state in person.
 
+## Mat feed and XY travel
+
+Use a stock Maker 3 with an **empty 12 × 12 inch mat**. Remove all tools, close both clamps and open the lid and tray before starting. Leave room in front and behind for the full mat to move. Stay with the machine. Close any other software using the cutter.
+
+1. Run `slicebug mat load`. Align the empty mat under both guides against the rollers. Tap the flashing arrows once, keep hands clear and wait for the loaded report.
+2. Run `slicebug move 6 4` for one point or `slicebug move 6 4 8 3 5 3` for several. Read the path in the terminal. Tap the flashing **Go** button once when clear to authorize the displayed path. Each pair is an absolute X and Y position in inches as reported by the cutter. The mat stays loaded between commands.
+3. Run `slicebug mat unload` and tap the flashing arrows once. Wait for the rollers to release the mat before removing it.
+
+The button wait defaults to 90 seconds. Set `--timeout 30` for a shorter wait. The cutter can pause USB replies during feed. Wait for a verified mat state. After an error, inspect the machine and run `slicebug status` before continuing. No feed or coordinate is resent automatically. Interrupting the CLI cannot recall a command the machine has already received.
+
+### How travel works
+
+The CLI sets the normal mat size and enables material sensing. Firmware handles the feed when the physical button is pressed. Travel uses the optical sensor's scan command with both clamps empty. No drawing session, pressure setting or cutting instruction is sent. Coordinate limits of 1.25 to 11 inches on each axis keep targets inside the test mat with room for the sensor offset. These are conservative software bounds. Only part of that area has been tested.
+
+The CLI subtracts a measured offset of (+0.896, −0.051) inches from each requested carriage position to get the scan target. This estimate comes from one machine and may vary with hardware and direction of travel. Every point is checked against the reported carriage coordinates. An axis error over 0.025 inches, unexpected Z change, button event, lost mat or invalid reply cancels subsequent points. The optical head can rotate during scanning. The readback measures machine position, not registration on paper. The software cannot check that the physical mat is empty or the clamps and path are clear.
+
+### Hardware check
+
+A supervised three-point run on one stock Maker 3 used `slicebug move 5 5 7.5 2.5 8 1.75`. The operator observed smooth travel. Z stayed at 0.0864224 throughout the run.
+
+| Requested X, Y (in) | Reported X, Y (in) | Optical result |
+| --- | --- | --- |
+| 5, 5 | 4.99843, 5.00431 | `04` |
+| 7.5, 2.5 | 7.50370, 2.49287 | `01` |
+| 8, 1.75 | 8.00068, 1.74380 | `01` |
+
+The largest absolute difference on either axis in this run was 0.00713 inches. This is one test of reported endpoints. It does not establish physical accuracy across the bed or repeatability on other machines.
+
 ## Supervised motion
 
 These two commands run built-in routines over Linux USB on a stock Maker 3. They use no Wine, profile, keys or external driver. Each was observed moving one physical machine. Other models and firmware versions are untested.
@@ -38,7 +66,7 @@ These two commands run built-in routines over Linux USB on a stock Maker 3. They
 
 The commands clear a previous Load event, wait for a fresh press and release, and check that the machine stays idle before sending a single request. The Load button serves as local confirmation. SliceBug cannot verify that the clamps are empty or the path is clear. Interrupting the CLI after a request has been sent may leave the machine moving. After any error, inspect the machine before continuing. Motion requests are never retried automatically.
 
-The two motion frames are `00 02 f0 04` and `00 02 f0 20`. The check runs the tool detection cycle without identifying a tool. Neither command accepts coordinates, applies a user-selected pressure, or starts a cut. In the hardware tests, mat feed and alignment produced replies without visible travel. Opening an unencrypted drawing session returned error 72. No native XY path or cutting support is claimed.
+The two motion frames are `00 02 f0 04` and `00 02 f0 20`. The check runs the tool detection cycle without identifying a tool. Neither command accepts coordinates, applies a user-selected pressure, or starts a cut. Opening an unencrypted drawing session returned error 72 in the hardware test. Optical travel does not establish cutting support.
 
 ## Native planning
 

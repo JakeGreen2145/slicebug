@@ -5,9 +5,18 @@ slicebug interacts with cutters by reusing undocumented components of Cricut Des
 
 ## Linux quick start
 
-This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports native Linux USB status, two supervised motion commands, SVG planning, material profiles and dry runs. On a stock Maker 3, `slicebug home-z` moved the clamps vertically and `slicebug tool-check` moved the carriage sideways and lowered clamp B. Both use USB directly without Wine, a device bridge or firmware changes. **Read the [empty-clamp test procedure](docs/linux.md#supervised-motion) before running either command.**
+This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports native Linux USB control, SVG planning, material profiles and dry runs. The following commands use the stock Maker 3 firmware directly, without Wine or a device bridge.
 
-Mat feed and arbitrary XY paths remain unverified on Linux. A real cut still requires a compatible device bridge and machine profile. The complete cut workflow has only been tested with a simulated bridge on Linux.
+| Command | Purpose |
+| --- | --- |
+| `slicebug status` | Read position, buttons and mat state |
+| `slicebug mat load` | Prepare an empty 12 × 12 inch mat for a physical Load press |
+| `slicebug move 6 4 8 3` | Move to X 6, Y 4 then X 8, Y 3 in inches after a physical Go press |
+| `slicebug mat unload` | Request and verify mat release with the physical arrows |
+| `slicebug home-z` | Home the empty clamps vertically with the mat removed |
+| `slicebug tool-check` | Run the built-in tool check with the mat removed |
+
+**Read the [mat and XY procedure](docs/linux.md#mat-feed-and-xy-travel) and [empty-clamp procedure](docs/linux.md#supervised-motion) before physical tests.** Remove tools from both clamps and keep clear of the carriage and rollers. XY travel uses the optical scanner and verifies each reported position. Cutting and scoring still require a compatible job bridge and machine profile. The Linux cut workflow has only been tested with a simulated bridge.
 
 From the project directory with Python 3.10 or later, run
 
@@ -100,9 +109,7 @@ Just follow the instructions and your cut should complete!
 
 ## Limitations
 
-- Testing/support for anything other than the original Cricut Maker
-  - Basic cutting will likely work on other machines supported by Cricut Design Space---please try it and report back!
-  - Features specific to other machines, like Smart Materials, are not supported yet.
-- The proprietary Windows plugin may fail under Wine. This fork does not ship a native driver for motion on stock firmware.
+- The upstream cutting workflow was tested on the original Cricut Maker. Native USB travel was tested on a stock Maker 3 with an empty 12 × 12 inch mat. Smart Materials are unsupported.
+- The proprietary Windows plugin may fail under Wine. The native USB commands run independently of the plugin and do not cut, draw or score.
 - Print then Cut
   - Should be doable.

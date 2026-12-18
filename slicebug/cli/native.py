@@ -1,0 +1,86 @@
+"""Native Linux USB commands, independent of the job bridge and profiles."""
+
+import sys
+
+from slicebug.cricut import linux_usb as usb
+from slicebug.cricut import maker3
+from slicebug.exceptions import UserError
+
+
+def native_register_args(subparsers):
+    check = subparsers.add_parser(
+        "status", help="Read USB Maker 3 status on Linux without moving the cutter."
+    )
+    check.set_defaults(cmd_handler=native, motion=None)
+    for name, help_text in (
+        ("mat", "Load or unload an empty 12 × 12 inch mat with the physical arrows."),
+        (
+            "move",
+            "Move to one or more absolute X Y pairs in inches on an empty 12 × 12 inch mat. Confirm with Go.",
+        ),
+        ("home-z", "Home the empty Maker 3 clamps vertically."),
+        (
+            "tool-check",
+            "Run the Maker 3 tool check. The carriage travels sideways and clamp B lowers.",
+        ),
+    ):
+        command = subparsers.add_parser(
+            name,
+            help=help_text,
+            description=help_text
+            + " Remove all tools, close the empty clamps, open the lid and tray, and keep clear."
+            + (
+                " Remove the mat before starting."
+                if name in ("home-z", "tool-check")
+                else ""
+            ),
+        )
+        if name == "mat":
+            command.add_argument("action", choices=("load", "unload"))
+        elif name == "move":
+            command.add_argument(
+                "coordinates",
+                nargs="+",
+                type=float,
+                metavar="INCHES",
+                help="X Y [X Y ...] in reported machine coordinates. X and Y must be 1.25 to 11 inches.",
+            )
+        command.add_argument(
+            "--timeout",
+            type=int,
+            choices=range(1, 301),
+            metavar="SECONDS",
+            default=90,
+            help="Wait 1-300 seconds for the flashing button (default: %(default)s).",
+        )
+        command.set_defaults(cmd_handler=native, motion=name)
+
+
+def native(args):
+    if sys.platform != "linux":
+        raise UserError("Native Maker 3 USB control is available on Linux only.")
+    import termios
+
+    if args.motion == "move":
+        points = maker3.validate_points(args.coordinates)
+    try:
+        with usb.open_maker() as (port, fd):
+            if args.motion == "mat":
+                return maker3.feed_mat(fd, args.action, args.timeout)
+            if args.motion == "move":
+                return maker3.move(fd, points, args.timeout)
+            if args.motion:
+                return usb.supervised_motion(fd, args.motion, args.timeout)
+            reply = usb.poll_status(fd)
+            position = usb.axes(fd)
+            event = usb.buttons(fd)
+    except PermissionError as exc:
+        raise UserError(
+            str(exc), "Check serial port permissions (see docs/linux.md)."
+        ) from exc
+    except (OSError, RuntimeError, termios.error) as exc:
+        raise UserError(f"USB command failed: {exc}") from exc
+    print(f"Cricut Maker 3 on {port} replied to GetMachineStatus: {reply.hex(' ')}")
+    print(f"Reported position {usb.format_axes(position)}")
+    print(f"Button flags 0x{event:02x}.")
+    print("Mat loaded flag:", bool(reply[4] & 1))

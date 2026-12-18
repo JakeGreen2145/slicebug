@@ -4,12 +4,15 @@ import math
 import os
 import select
 import struct
-import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from slicebug.exceptions import UserError
+IDLE = bytes.fromhex("00 09 60 68 00 00 00 00 00 00 00")
+LOADED = bytes.fromhex("00 09 60 68 01 00 00 00 00 00 00")
+GO_PRESSED = bytes.fromhex("00 09 60 68 11 00 00 00 00 00 00")
+LOAD = 4
+GO = 2
 
 
 def find_maker():
@@ -58,10 +61,10 @@ def exchange(fd, body, timeout=2):
     return bytes(reply)
 
 
-def poll_status(fd):
+def poll_status(fd, timeout=2):
     if select.select([fd], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected input on port. No request sent.")
-    reply = exchange(fd, bytes.fromhex("60 00 00 00"))
+    reply = exchange(fd, bytes.fromhex("60 00 00 00"), timeout=timeout)
     if reply[:3] != bytes.fromhex("00 09 60"):
         raise RuntimeError("Unexpected status length or command code.")
     return reply
@@ -77,8 +80,8 @@ def axes(fd):
     return values
 
 
-def buttons(fd):
-    reply = exchange(fd, bytes([0x73]))
+def buttons(fd, timeout=2):
+    reply = exchange(fd, bytes([0x73]), timeout=timeout)
     if reply[:3] != bytes.fromhex("00 06 73"):
         raise RuntimeError("Unexpected control panel response.")
     return reply[5]
@@ -113,41 +116,47 @@ def read_status():
         return port, poll_status(fd)
 
 
-def set_load_light(fd, flashing):
-    reply = exchange(fd, bytes([0x78, 0x04, 0x20 if flashing else 0, 0]))
-    if reply[:4] != bytes.fromhex("00 05 00 78"):
-        raise RuntimeError("Load light request was not acknowledged.")
+def acknowledged(fd, request, timeout=2):
+    reply = exchange(fd, request, timeout=timeout)
+    if reply[:4] != bytes([0, 5, 0, request[0]]):
+        raise RuntimeError(f"Unexpected acknowledgement for 0x{request[0]:02x}.")
 
 
-def clear_load_button(fd):
-    clear = bytes.fromhex("71 04")
+def set_light(fd, button, flashing, timeout=2):
+    pattern = {LOAD: 0x20, GO: 0x08}[button] if flashing else 0
+    acknowledged(fd, bytes([0x78, button, pattern, 0]), timeout)
+
+
+def clear_button(fd, button):
+    # A latched press survives closing the USB port. Clear only this event.
+    clear = bytes([0x71, button])
     if exchange(fd, clear)[2:] != clear or buttons(fd):
-        raise RuntimeError("Cannot establish a clean Load button state.")
+        raise RuntimeError("Cannot establish a clean control panel state.")
 
 
-def wait_for_load_button(fd, timeout):
-    # A latched press survives closing the USB port. Clear only the Load event.
-    clear_load_button(fd)
+def wait_for_button(fd, button, timeout):
+    name = {LOAD: "Load", GO: "Go"}[button]
+    clear_button(fd, button)
     try:
-        set_load_light(fd, True)
+        set_light(fd, button, True)
         print(
-            f"Tap the flashing Load button within {timeout} seconds and stand clear.",
+            f"Tap the flashing {name} button within {timeout} seconds and stand clear.",
             flush=True,
         )
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             event = buttons(fd)
-            # Bit 6 indicates a held key. Bit 2 alone is the released Load event.
-            if event == 4 and time.monotonic() < deadline:
+            if event == button and time.monotonic() < deadline:
                 return
-            if event & ~0x44:
+            # Held keys have the corresponding bit in the high nibble.
+            if event & ~(button | (button << 4)):
                 raise RuntimeError(
                     f"Unexpected button event 0x{event:02x}. Motion cancelled."
                 )
             time.sleep(0.2)
-        raise RuntimeError("Load button timeout. No motion requested.")
+        raise RuntimeError(f"{name} button timeout. No motion requested.")
     finally:
-        set_load_light(fd, False)
+        set_light(fd, button, False)
 
 
 def format_axes(values):
@@ -157,8 +166,7 @@ def format_axes(values):
 
 def supervised_motion(fd, motion, timeout):
     request = {"home-z": b"\xf0\x04", "tool-check": b"\xf0\x20"}[motion]
-    idle = bytes.fromhex("00 09 60 68 00 00 00 00 00 00 00")
-    if poll_status(fd) != idle:
+    if poll_status(fd) != IDLE:
         raise RuntimeError("Expected an idle Maker 3 with no mat loaded.")
     start = axes(fd)
     print(
@@ -167,8 +175,8 @@ def supervised_motion(fd, motion, timeout):
     )
     if motion == "tool-check":
         print("The carriage can cross the bed and lower clamp B.", flush=True)
-    wait_for_load_button(fd, timeout)
-    if poll_status(fd) != idle or buttons(fd) != 4:
+    wait_for_button(fd, LOAD, timeout)
+    if poll_status(fd) != IDLE or buttons(fd) != 4:
         raise RuntimeError("Machine state changed while waiting. Motion cancelled.")
     before = axes(fd)
     time.sleep(0.25)
@@ -178,7 +186,7 @@ def supervised_motion(fd, motion, timeout):
         abs(before[0] - start[0]) > 0.002
         or before[1:] != start[1:]
         or axes(fd) != before
-        or poll_status(fd) != idle
+        or poll_status(fd) != IDLE
         or buttons(fd) != 4
     ):
         raise RuntimeError("Position or panel state changed. Motion cancelled.")
@@ -197,7 +205,7 @@ def supervised_motion(fd, motion, timeout):
         time.sleep(0.5)
         report = poll_status(fd)
         after = axes(fd)
-        if report == idle and after == previous:
+        if report == IDLE and after == previous:
             break
         previous = after
     else:
@@ -209,28 +217,4 @@ def supervised_motion(fd, motion, timeout):
     if before == after:
         print("Position unchanged. A cycle can return to the same position.")
     print("The cutter reports idle. Verify movement visually.")
-    clear_load_button(fd)
-
-
-def native(args):
-    if sys.platform != "linux":
-        raise UserError("Native Maker 3 USB control is available on Linux only.")
-    import termios
-
-    try:
-        with open_maker() as (port, fd):
-            if args.motion:
-                return supervised_motion(fd, args.motion, args.timeout)
-            reply = poll_status(fd)
-            position = axes(fd)
-            event = buttons(fd)
-    except PermissionError as exc:
-        raise UserError(
-            str(exc), "Check serial port permissions (see docs/linux.md)."
-        ) from exc
-    except (OSError, RuntimeError, termios.error) as exc:
-        raise UserError(f"USB command failed: {exc}") from exc
-    print(f"Cricut Maker 3 on {port} replied to GetMachineStatus: {reply.hex(' ')}")
-    print(f"Reported position {format_axes(position)}")
-    print(f"Button flags 0x{event:02x}.")
-    print("Mat loaded flag:", bool(reply[4] & 1))
+    clear_button(fd, LOAD)
