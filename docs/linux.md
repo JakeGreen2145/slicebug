@@ -4,7 +4,7 @@ Install from the [quick start](../README.md#linux-quick-start). Python 3.11 on D
 
 ## USB status
 
-Power on the Maker 3 and close other software using it. Run `slicebug status`. This checks for exactly one USB device with ID `20d3:0028` on a Linux CDC ACM port. It locks the port, temporarily sets raw mode, sends one status request, validates the response length and opcode, then restores the port settings. No profile or device plugin is opened.
+Power on the Maker 3 and close other software using it. Run `slicebug status`. This checks for exactly one USB device with ID `20d3:0028` on a Linux CDC ACM port. It locks the port, temporarily sets raw mode, reads machine status, four axis positions and panel flags, then restores the port settings. It checks response lengths and opcodes and sends no movement commands. No profile or device plugin is opened.
 
 If access is denied, check the device name with `ls -l /dev/serial/by-id/`. With one Maker 3 connected you can give your account access until disconnect with
 
@@ -20,7 +20,25 @@ sudo install -m 0644 packaging/70-slicebug.rules /etc/udev/rules.d/70-slicebug.r
 sudo udevadm control --reload-rules
 ```
 
-A real Maker 3 replied to `00 04 60 00 00 00` with `00 09 60 68 00 00 00 00 00 00 00`. See the community notes on [framing](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/docs/protocol.md) and [command IDs](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/crates/cricut-proto/src/commands.rs). This confirms two-way communication. Mat state, tool readiness and authorization to execute a job cannot be inferred from this response.
+A real Maker 3 replied to `00 04 60 00 00 00` with `00 09 60 68 00 00 00 00 00 00 00`. See the community notes on [framing](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/docs/protocol.md) and [command IDs](https://github.com/tarnwick-dev/CricutControl/blob/HEAD/crates/cricut-proto/src/commands.rs). This confirms two-way communication. The CLI shows the apparent mat-loaded bit for diagnostics. Verify material and tool state in person.
+
+## Supervised motion
+
+These two commands run built-in routines over Linux USB on a stock Maker 3. They use no Wine, profile, keys or external driver. Each was observed moving one physical machine. Other models and firmware versions are untested.
+
+1. Close other cutter software. Remove all material, the mat, any jig and tools from both clamps. Close the empty clamps and open the lid and tray. Clear the entire carriage path and both sides of the rollers.
+2. Stay with the machine and run **one** command from the table. Keep hands clear.
+3. Tap and release the flashing Load/Unload arrows once when ready. Leave Go alone. If you let the prompt expire, the arrows turn off and no motion is requested. The default wait is 90 seconds. Use `--timeout 30` for a shorter wait.
+4. Watch the machine until all movement stops. The CLI shows the before and after readings and checks that the position settles at idle. An acknowledgement confirms receipt only. The carriage may travel across the bed and return near its starting point.
+
+| Command | Observed motion with empty clamps |
+| --- | --- |
+| `slicebug home-z` | Vertical clamp homing |
+| `slicebug tool-check` | Carriage travel to the side followed by clamp B lowering |
+
+The commands clear a previous Load event, wait for a fresh press and release, and check that the machine stays idle before sending a single request. The Load button serves as local confirmation. SliceBug cannot verify that the clamps are empty or the path is clear. Interrupting the CLI after a request has been sent may leave the machine moving. After any error, inspect the machine before continuing. Motion requests are never retried automatically.
+
+The two motion frames are `00 02 f0 04` and `00 02 f0 20`. The check runs the tool detection cycle without identifying a tool. Neither command accepts coordinates, applies a user-selected pressure, or starts a cut. In the hardware tests, mat feed and alignment produced replies without visible travel. Opening an unencrypted drawing session returned error 72. No native XY path or cutting support is claimed.
 
 ## Native planning
 

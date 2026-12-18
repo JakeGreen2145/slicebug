@@ -5,7 +5,9 @@ slicebug interacts with cutters by reusing undocumented components of Cricut Des
 
 ## Linux quick start
 
-This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) provides a native Linux CLI for USB status, SVG planning, material profiles and dry runs. **Stock Maker 3 cutting remains experimental.** The USB status command has been tested on real hardware. The complete cut workflow has been tested with a simulated device bridge. A real cut requires a compatible CricutDevice bridge and your own machine profile.
+This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports native Linux USB status, two supervised motion commands, SVG planning, material profiles and dry runs. On a stock Maker 3, `slicebug home-z` moved the clamps vertically and `slicebug tool-check` moved the carriage sideways and lowered clamp B. Both use USB directly without Wine, a device bridge or firmware changes. **Read the [empty-clamp test procedure](docs/linux.md#supervised-motion) before running either command.**
+
+Mat feed and arbitrary XY paths remain unverified on Linux. A real cut still requires a compatible device bridge and machine profile. The complete cut workflow has only been tested with a simulated bridge on Linux.
 
 From the project directory with Python 3.10 or later, run
 
@@ -20,7 +22,7 @@ slicebug plan examples/blobs.svg blobs-plan.json --material 218 \
 slicebug cut blobs-plan.json --dry-run
 ```
 
-Only `status` requires a connected USB Maker 3. On Linux, plain `bootstrap` sets up native SVG support. No Cricut account or Windows installation is needed for these commands. See [Linux setup and driver limitations](docs/linux.md) for USB access, importing materials and testing a bridge.
+Of the commands above, only `status` requires a connected USB Maker 3. On Linux, plain `bootstrap` sets up native SVG support. No Cricut account or Windows installation is needed for these commands. See [Linux setup and driver limitations](docs/linux.md) for USB access, importing materials and testing a bridge.
 
 ## Windows requirements
 - Windows
