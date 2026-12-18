@@ -133,7 +133,7 @@ def speed_state(mode):
     )
 
 
-def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
+def prepare_jobs(plan, profile, name=None, *, empty_clamps=False, legal=False):
     """Validate the entire selection before arming the first stage."""
     if (
         plan.mat.height not in (12, 24)
@@ -142,6 +142,13 @@ def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
         raise UserError(
             "Use a 12 × 12 or 12 × 24 mat and light, medium or heavy cardstock."
         )
+    if legal and not (
+        plan.mat.height == 24
+        and plan.material.cricut_api_global_id == 19
+        and math.isclose(plan.material.width, 8.5, abs_tol=1e-6)
+        and math.isclose(plan.material.height, 14, abs_tol=1e-6)
+    ):
+        raise UserError("--legal requires 8.5 × 14 medium cardstock on a 12 × 24 mat.")
     groups, material = preflight(plan, profile)
     jobs = []
     for tool, paths in groups:
@@ -165,7 +172,9 @@ def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
                 "Use --all-tools to pause between pen colors or split the plan."
             )
         for batch in colors.values():
-            jobs.append(_stage(plan, material, profile, tool, batch, empty_clamps))
+            jobs.append(
+                _stage(plan, material, profile, tool, batch, empty_clamps, legal)
+            )
     if not jobs:
         raise UserError("Requested tool is absent or unsupported.")
     return jobs
@@ -178,7 +187,7 @@ def prepare(plan, profile, name, *, empty_clamps=False):
     return prepare_jobs(plan, profile, name, empty_clamps=empty_clamps)[0]
 
 
-def _stage(plan, material, profile, tool, paths, empty_clamps):
+def _stage(plan, material, profile, tool, paths, empty_clamps, legal):
     m = plan.material
     height = int(plan.mat.height)
     name = tool.name
@@ -190,23 +199,26 @@ def _stage(plan, material, profile, tool, paths, empty_clamps):
     ):
         raise UserError("Unsupported pressure or pass count.")
     strokes = tuple(compile_strokes([(tool, paths)], profile))
+    # A full Legal trifold proof draws two folds and a closed perimeter
+    # (48.1 inches in total). Keep the short-job limits unless opted in.
+    min_y, max_length = (0.625, 50) if legal else (1.25, 24)
     if any(
         not (
             1.25 <= x <= min(11, m.width - 0.25)
-            and 1.25 <= y <= min(height - 1, m.height - 0.25)
+            and min_y <= y <= min(height - 1, m.height - 0.25)
         )
         for s in strokes
         for x, y in s.points
     ):
         raise UserError(
-            f"Keep X within 1.25–11 and Y within 1.25–{height - 1} inches and 0.25 inch inside the stock."
+            f"Keep X within 1.25–11 and Y within {min_y}–{height - 1} inches and 0.25 inch inside the stock."
         )
     if (
         sum(len(s.points) for s in strokes) * mode.multiPass > 64
-        or sum(s.length for s in strokes) * mode.multiPass > 24
+        or sum(s.length for s in strokes) * mode.multiPass > max_length
     ):
         raise UserError(
-            "Split this tool into jobs of at most 64 positions and 24 inches of strokes."
+            f"Split this tool into jobs of at most 64 positions and {max_length} inches of strokes."
         )
     return Job(
         name,
@@ -243,6 +255,7 @@ def run(port, fd, args):
             matches[0],
             args.tool,
             empty_clamps=args.empty_clamps,
+            legal=args.legal,
         )
     except (
         ValueError,
@@ -253,11 +266,26 @@ def run(port, fd, args):
         OverflowError,
     ) as exc:
         raise UserError("Invalid plan or local material profile.") from exc
-    execute(fd, root, device, jobs, check=args.check, timeout=args.timeout)
+    execute(
+        fd,
+        root,
+        device,
+        jobs,
+        check=args.check,
+        timeout=args.timeout,
+        both_mounted=args.both_mounted,
+    )
 
 
-def execute(fd, root, device, jobs, *, check, timeout):
+def execute(fd, root, device, jobs, *, check, timeout, both_mounted=False):
     """Keep exclusive ownership of one mat. No job or stage is retried."""
+    if both_mounted and (
+        [job.tool for job in jobs] != ["scoring_stylus", "fine_point_blade"]
+        or any(job.empty_clamps for job in jobs)
+    ):
+        raise UserError(
+            "--both-mounted requires a stylus stage followed by a blade stage only."
+        )
     if check:
         if usb.poll_status(fd) not in (usb.IDLE, usb.LOADED) or usb.buttons(fd):
             raise RuntimeError("Expected an idle Maker 3.")
@@ -273,7 +301,9 @@ def execute(fd, root, device, jobs, *, check, timeout):
             job.describe()
         print("Pressure calibration checked. No job sent.")
         return
-    if (
+    if both_mounted:
+        print("Leave the stylus in A and blade in B. Press flashing Go once per stage.")
+    elif (
         not jobs[0].empty_clamps
         and len(jobs) > 1
         and jobs[-1].tool == "fine_point_blade"
@@ -282,13 +312,13 @@ def execute(fd, root, device, jobs, *, check, timeout):
             "The fine-point blade can stay in B throughout. Swap the stylus and pens in A only when stopped."
         )
     for index, job in enumerate(jobs, 1):
-        if index > 1:
+        if index > 1 and not both_mounted:
             print(
                 "Keep the mat loaded. Wait for all motion to stop before changing tools."
             )
         print(f"Stage {index} of {len(jobs)}")
         job.describe()
-        if index > 1:
+        if index > 1 and not both_mounted:
             # A Go event proves only a button press, not a tool change.
             # Do not arm the next stage while the operator is still swapping.
             try:

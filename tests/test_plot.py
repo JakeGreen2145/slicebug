@@ -311,6 +311,30 @@ class PlotTests(unittest.TestCase):
         for job in jobs[1:]:
             self.assertEqual(job.strokes[0].points[0], job.strokes[0].points[-1])
 
+    def test_legal_plot_is_opt_in_and_bounded(self):
+        plan = self.plan
+        with self.assertRaisesRegex(UserError, "requires"):
+            plot.prepare_jobs(plan, self.profile, legal=True)
+        plan.mat.height = 24
+        plan.material.width, plan.material.height = 8.5, 14.000000000000002
+        with self.assertRaisesRegex(UserError, "requires"):
+            plot.prepare_jobs(plan, self.profile, legal=True)
+        plan.material.cricut_api_global_id = 19
+        pen = plan.paths[0]
+        pen.steps[0].points = [(96, 57)]
+        pen.steps[1].points = [(96, 950)]
+        plan.paths = [pen] * 4
+        with self.assertRaisesRegex(UserError, "Keep X"):
+            plot.prepare_jobs(plan, self.profile)
+        (job,) = plot.prepare_jobs(plan, self.profile, legal=True)
+        self.assertEqual(len(job.strokes), 4)
+        self.tools["feltPen"].pb_tool.precisionMode.multiPass = 2
+        with self.assertRaisesRegex(UserError, "50 inches"):
+            plot.prepare_jobs(plan, self.profile, legal=True)
+        pen.steps[0].points = [(96, 44)]
+        with self.assertRaisesRegex(UserError, "Keep X"):
+            plot.prepare_jobs(plan, self.profile, legal=True)
+
     def test_limits_include_repeated_passes(self):
         blade = self.plan.paths[-1]
         self.plan.paths = [blade] * 17
@@ -333,6 +357,30 @@ class PlotTests(unittest.TestCase):
             with self.assertRaisesRegex(UserError, "Stopped before stage 2"):
                 plot.execute(7, "root", "test", jobs, check=False, timeout=90)
             run.assert_called_once_with(7, "root", "test", job=jobs[0], timeout=90)
+
+    @patch.object(plot.offline, "check")
+    @patch.object(plot.maker3, "check_loaded")
+    @patch.object(usb, "exchange", side_effect=table)
+    def test_both_mounted_only_for_fixed_pair(self, exchange, loaded, run):
+        jobs = plot.prepare_jobs(self.plan, self.profile)
+        pair = [j for j in jobs if j.tool != "pen"]
+        for invalid in (jobs, pair[::-1], pair[:1], jobs[1:]):
+            with self.assertRaisesRegex(UserError, "both-mounted"):
+                plot.execute(
+                    7,
+                    "root",
+                    "test",
+                    invalid,
+                    check=False,
+                    timeout=90,
+                    both_mounted=True,
+                )
+        run.assert_not_called()
+        plot.execute(
+            7, "root", "test", pair, check=False, timeout=90, both_mounted=True
+        )
+        self.assertEqual([c.kwargs["job"] for c in run.call_args_list], pair)
+        self.confirm.assert_not_called()
 
     def test_legal_sheet_rejects_short_mat(self):
         self.plan.material.height = 14

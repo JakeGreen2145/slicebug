@@ -43,6 +43,16 @@ def native_register_args(subparsers):
         help="Run every stage on one mat, with a new Go press per tool or pen color.",
     )
     plot.add_argument(
+        "--legal",
+        action="store_true",
+        help="Allow longer strokes on 8.5 × 14 medium cardstock on a 12 × 24 mat.",
+    )
+    plot.add_argument(
+        "--both-mounted",
+        action="store_true",
+        help="Stylus in A and blade in B throughout. Require Go for each, no keyboard swap prompt.",
+    )
+    plot.add_argument(
         "--empty-clamps",
         action="store_true",
         help="Rehearse the full tool motion and pressure with both tools removed.",
