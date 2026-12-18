@@ -109,13 +109,41 @@ Close other cutter software and unload the mat. Run `slicebug session --probe` t
 
 On the test Maker 3 the firmware lookup value was 10.165. The stock firmware returned a 48-byte envelope and the readings stayed unchanged. A successful probe establishes that the machine answered NewAES. It cannot establish that the host has the right key.
 
-In both Windows 10.16.114 helpers, the catalog lookup starts with an empty PBMachineMaterialsSettingsV2 message and relies on data supplied by the desktop bridge. SliceBug sends that input in authData.settings8. The stock device supplies the wrapped session reply. The local bridge pipe key, the overall Design Space settings blob and the model-specific wrapping key are different inputs. A Linux install with only the USB cutter lacks the last one. The [settings command](#account-bridge-settings) prepares the outer bridge field. The native USB driver cannot yet resolve the model-specific material inside it.
+In both Windows 10.16.114 helpers, the catalog lookup starts with an empty PBMachineMaterialsSettingsV2 message and decodes it from `authData.settings8` supplied by the desktop bridge. SliceBug replicates that decoding and record selection natively in `slicebug.cricut.settings8`:
 
-For developers with an authorized, already resolved 32-byte binary wrapping key for this machine and firmware, `slicebug session --wrapping-key-file PATH` verifies an encrypted status exchange while unloaded. Use a private regular file owned by the current user, mode 0600. Never pass key bytes on the command line. No session bytes are logged or saved by this command. Never use guessed keys.
+- Extracts the 44-character slice at offset 25 from `authData.settings8`, derives the catalog key, decrypts the remaining base64 payload, and parses `PBMachineMaterialsSettingsV2`.
+- Selects the matching `PBMaterialSettingV2` entry by machine type (`SCAMANDER_MT = 14`) and strict float32 firmware bounds (falling back to `ZORRO_MT = 7`), extracts the odd/even bytes in forward/reverse order, and applies the optional `machineID == 5` serial byte mix.
+- Sends `ResetAES` (`0x00 0x04 0xcf` + 3 random bytes) before `NewAES`, unwraps the 48-byte envelope, and verifies an encrypted `GetMachineStatus` exchange (accepting the hardware's non-zero padding bytes before the 8-bit checksum).
+
+With `~/.slicebug/bridge-settings.json` cached from a one-time sync (see [Minimal Linux Electron sign-in](#minimal-linux-electron-sign-in)), run:
+
+```sh
+slicebug session --from-settings        # Resolve from cached settings8 and verify protected USB status
+slicebug session --provision-settings   # Verify live status and seal credential with systemd-creds --user
+slicebug session --offline              # Verify protected USB status offline (no network, no Electron)
+```
+
+For developers with an already resolved 32-byte binary wrapping key for this machine and firmware, `slicebug session --wrapping-key-file PATH` and `slicebug session --provision-key-file PATH` remain supported. Use a private regular file owned by the current user, mode 0600. Never pass key bytes on the command line. No session bytes are logged or saved by these commands.
+
+Run `slicebug session --offline` on the same Linux user account and machine. It loads the `systemd-creds --user` credential bound to USB identity and firmware (falling back to cached `~/.slicebug/bridge-settings.json` if present) and starts a fresh `ResetAES` + `NewAES` handshake each time. No API or desktop session is needed. Temporary session keys and challenge responses are never saved.
+
+On the test Maker 3 (firmware `10.165`), `--from-settings`, `--provision-settings`, and `--offline` all verified live protected USB status on the idle machine, including inside `bwrap --unshare-net` with networking disabled.
 
 The experimental `--empty-draw` option additionally requires a loaded empty 12 × 12 mat and a fresh physical Go press. Remove both tools, close the empty clamps, open the lid and tray, clear the full carriage and mat path, and remain present. After a verified protected status it sends BeginDraw and EndDraw without vectors and verifies status again. A failure can leave session state uncertain. Stop and inspect the machine before continuing. No automatic retries or fallback to plaintext.
 
-The protected frame layout, status check and empty drawing exchange have only been tested with synthetic data. Neither diagnostic authorizes live MATCUT. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
+Neither diagnostic authorizes live MATCUT yet. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
+
+## Minimal Linux Electron sign-in
+
+The [linux-login/](../linux-login/README.md) directory provides the minimal Linux Electron host bootstrap, local IPC helpers, `gocryptfs` + Secret Service encrypted profile manager, and one-time offline sync tools (`sync-settings` and `download-materials`). It launches the user's own unmodified Design Space `app.asar` inside a `bubblewrap` sandbox without USB access, performs a one-time read-only sync into `~/.slicebug/`, and immediately stops Design Space so subsequent SliceBug operation runs fully offline with no background cloud sync.
+
+## Offline machine materials
+
+Run `slicebug list-materials` and `slicebug list-tools 19` with a previously installed Maker 3 profile. Catalog lookup and cut dry runs need no network, account sign-in or USB connection.
+
+To install a private local snapshot from the Linux materials helper, connect exactly one idle Maker 3 and run `slicebug settings --import-materials FILE --save`. The JSON file must be owned by the current user with mode 0600. The helper adds `usbSerial` from the USB descriptor and `machineSerial` from the printed machine label to the Design Space `customMaterials` and `dialSettings` collections. The importer checks the USB match, machine family, unique positive material IDs and tool data before replacing the catalog. It reads sysfs and sends no device commands. Keep the local profile private. It contains both identifiers in local files.
+
+The supervised 10.16.114 import returned 361 Maker 3 entries. Medium Cardstock (19) passed a dry run with a scoring stylus, pen and fine-point blade with networking disabled. These are material parameters. A successful profile check does not authenticate the cutter.
 
 ## Offline material reference
 

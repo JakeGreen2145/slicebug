@@ -87,7 +87,31 @@ def device_cli(args):
                 raise UserError("--empty-draw requires --wrapping-key-file.")
             command.append("--session-probe")
         else:
-            command.extend(["--wrapping-key-file", args.wrapping_key_file])
+            if (
+                args.offline
+                or args.provision_key_file
+                or args.from_settings
+                or args.provision_settings
+            ):
+                command.extend(["--config-dir", args.config_dir])
+                if args.offline:
+                    command.append("--offline")
+                elif args.from_settings:
+                    command.append("--from-settings")
+                elif args.provision_settings:
+                    if args.empty_draw:
+                        raise UserError(
+                            "Provision with an idle, unloaded machine only."
+                        )
+                    command.append("--provision-settings")
+                else:
+                    if args.empty_draw:
+                        raise UserError(
+                            "Provision with an idle, unloaded machine only."
+                        )
+                    command.extend(["--provision-key-file", args.provision_key_file])
+            else:
+                command.extend(["--wrapping-key-file", args.wrapping_key_file])
             if args.empty_draw:
                 command.extend(["--empty-draw", "--timeout", str(args.timeout)])
     if args.trace:
@@ -127,6 +151,10 @@ def device_cli(args):
             if args.probe:
                 print(
                     "NewAES returned a 48-byte envelope. State unchanged. Protected session unverified."
+                )
+            elif args.provision_key_file or args.provision_settings:
+                print(
+                    "Protected status verified. Saved an encrypted device credential."
                 )
             elif args.empty_draw:
                 print(

@@ -1,0 +1,10 @@
+[Unit]
+Description=Cricut Linux private session (%i)
+
+[Service]
+Type=exec
+ExecStart=@MANAGE_PY@ _run %i
+KillMode=mixed
+TimeoutStopSec=45
+UMask=0077
+LimitCORE=0

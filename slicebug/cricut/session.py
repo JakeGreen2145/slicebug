@@ -52,6 +52,15 @@ def firmware_version(fd):
     return high, low
 
 
+def reset_aes(fd):
+    """Send ZorroResetAESCommand (0xcf + 3 random bytes) before NewAES."""
+    request = b"\x00\x04\xcf" + secrets.token_bytes(3)
+    reply = usb.transfer(fd, request, timeout=5)
+    if len(reply) < 2:
+        raise RuntimeError("Unexpected ResetAES response. No protected commands sent.")
+    return reply
+
+
 def new_aes(fd):
     # The encrypted response is opaque. Its first byte can coincidentally be
     # an error marker, so never run the plaintext error decoder over it.
@@ -106,8 +115,8 @@ def decode(key, reply):
     # The stock response reader normalizes a reversed short length.
     header = inner[:2] if inner[0] == 0 else inner[1::-1]
     size = int.from_bytes(header, "big")
-    if not 1 <= size <= len(inner) - 3 or any(inner[2 + size : -1]):
-        raise RuntimeError("Invalid protected response length or padding.")
+    if not 1 <= size <= len(inner) - 3:
+        raise RuntimeError("Invalid protected response length.")
     body = inner[2 : 2 + size]
     if body[0] == 1 and size >= 6:
         raise RuntimeError(f"Protected command rejected (code {body[5]}).")
@@ -128,7 +137,9 @@ def _ack(fd, key, body):
         )
 
 
-def check(fd, wrapping_key=None, *, empty_draw=False, timeout=90):
+def check(
+    fd, wrapping_key=None, *, empty_draw=False, timeout=90, expected_version=None
+):
     """Use the locked port for one bounded test. Never retry a failed exchange."""
     if empty_draw:
         if wrapping_key is None:
@@ -149,6 +160,10 @@ def check(fd, wrapping_key=None, *, empty_draw=False, timeout=90):
         raise RuntimeError("Unexpected mat or panel state. No session requested.")
     start = usb.axes(fd)
     version = firmware_version(fd)
+    if expected_version is not None and expected_version != version:
+        raise RuntimeError("Firmware changed. No session requested.")
+    if wrapping_key is not None:
+        reset_aes(fd)
     envelope = new_aes(fd)
     if wrapping_key is None:
         if usb.poll_status(fd) != expected or usb.buttons(fd) or usb.axes(fd) != start:

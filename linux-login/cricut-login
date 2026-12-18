@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+script_dir=$(dirname "$(readlink -f "$0")")
+desktop_dir="${CRICUT_DESKTOP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cricut-rea/10.16.114/desktop}"
+runtime_root="$desktop_dir/linux-app"
+electron_dir="${CRICUT_ELECTRON_DIR:-$runtime_root/electron}"
+archive_default="${CRICUT_APP_ASAR:-$desktop_dir/app.asar}"
+host_dir="$script_dir/host"
+
+mode=
+case "${1:-}" in
+  --cricut-headless|--cricut-interactive) mode=$1; check=0 ;;
+  --help)
+    printf 'cricut-login [--check | --cricut-headless | --cricut-interactive]\n'
+    printf 'Opens the original Cricut login window in a sandboxed Linux Electron profile.\n'
+    printf 'Set CRICUT_DESKTOP_DIR if your app.asar and Electron runtime live elsewhere.\n'
+    exit 0
+    ;;
+  --check) check=1 ;;
+  '') check=0 ;;
+  *) printf 'Usage: cricut-login [--check | --cricut-headless | --cricut-interactive]\n' >&2; exit 2 ;;
+esac
+
+if [[ -f "$runtime_root/archive.sha256" ]]; then
+    if ! (cd "$runtime_root" && sha256sum -c --status archive.sha256); then
+        printf 'The Cricut archive or Electron runtime has changed. Check the installation.\n' >&2
+        exit 1
+    fi
+fi
+
+archive="$archive_default"
+events="${XDG_RUNTIME_DIR:-}/cricut-session/events"
+if [[ -n "${CRICUT_DOWNLOAD_DIR:-}" && "$mode" = --cricut-headless ]]; then
+    archive="$CRICUT_DOWNLOAD_DIR/app"
+    events="$CRICUT_DOWNLOAD_DIR/events"
+elif [[ -n "${CRICUT_SETTINGS_SYNC_DIR:-}" && "$mode" = --cricut-headless ]]; then
+    events="$CRICUT_SETTINGS_SYNC_DIR/events"
+fi
+
+sandbox=(bwrap --die-with-parent --unshare-pid --unshare-ipc --new-session --clearenv
+    --setenv PATH /usr/bin:/bin --setenv HOME /tmp/user --setenv LANG C.UTF-8
+    --setenv XDG_RUNTIME_DIR /tmp/runtime --setenv USER user
+    --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64
+    --dev /dev --proc /proc --tmpfs /tmp --dir /tmp/user --dir /tmp/runtime
+    --ro-bind "$electron_dir" /opt/electron --ro-bind "$archive" /opt/app.asar
+    --ro-bind "$host_dir" /opt/host --chdir /opt/host)
+electron=(/opt/electron/electron --disable-gpu --disable-logging --class=cricut-login)
+
+if [[ -n "$mode" ]]; then
+    runtime="${XDG_RUNTIME_DIR:?}/cricut-session"
+    mountpoint -q "$runtime/home" && [[ -d "$events" ]] || exit 1
+    validator_dir="${CRICUT_VALIDATOR_DIR:-$desktop_dir/session/validator}"
+    if [[ -d "$validator_dir" ]]; then
+        sandbox+=(--ro-bind "$validator_dir" /opt/validator)
+    fi
+    sandbox+=(--bind "$runtime/home" /tmp/user --bind "$events" /tmp/cricut-state)
+    if [[ -n "${CRICUT_DOWNLOAD_DIR:-}" && "$mode" = --cricut-headless ]]; then
+        sandbox+=(--ro-bind "$CRICUT_DOWNLOAD_DIR/label" /opt/machine-label --ro-bind "$script_dir/material/readonly.cjs" /opt/readonly.cjs)
+    elif [[ -n "${CRICUT_SETTINGS_SYNC_DIR:-}" && "$mode" = --cricut-headless ]]; then
+        sandbox+=(--ro-bind "$CRICUT_SETTINGS_SYNC_DIR/export-flag" /opt/export-bridge-settings --ro-bind "$script_dir/session/readonly-settings.cjs" /opt/readonly.cjs)
+    fi
+fi
+
+if [[ "$mode" = --cricut-headless ]]; then
+    cmd=("${sandbox[@]}" -- /usr/bin/xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' "${electron[@]}" --ozone-platform=x11 /opt/host/start.cjs "$mode")
+elif ((check)); then
+    cmd=(timeout -k 3s 75s "${sandbox[@]}" -- /usr/bin/xvfb-run -a -s '-screen 0 1200x900x24' "${electron[@]}" --ozone-platform=x11 /opt/host/start.cjs --check-login-window)
+else
+    wayland="${WAYLAND_DISPLAY:-wayland-0}"
+    [[ "$wayland" = /* ]] || wayland="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$wayland"
+    if [[ ! -S "$wayland" ]]; then
+        printf 'Run from your Linux Wayland desktop, or use --check for a virtual display.\n' >&2
+        exit 1
+    fi
+    cmd=("${sandbox[@]}" --ro-bind "$wayland" /tmp/runtime/wayland-0 --setenv WAYLAND_DISPLAY wayland-0 -- "${electron[@]}" --ozone-platform=wayland /opt/host/start.cjs ${mode:+"$mode"})
+fi
+
+# Discard application diagnostics. Only fixed, non-sensitive launch stages escape.
+"${cmd[@]}" 2>&1 | mawk -W interactive -v managed="$mode" '
+    $0=="CRICUT-LINUX welcome" {print "Design Space welcome screen ready."; fflush()}
+    $0=="CRICUT-LINUX renderer" {print "Original Cricut login component loaded."; fflush()}
+    $0=="CRICUT-LINUX ready" {print "Cricut sign-in page loaded."; fflush(); ready=1}
+    $0=="CRICUT-LINUX app" {print "Design Space app view loaded."; fflush()}
+    $0=="CRICUT-LINUX tabs" {print "Design Space tabs view loaded."; fflush()}
+    $0=="CRICUT-LINUX home" {ready=1; print "Design Space home view loaded."; fflush()}
+    $0=="CRICUT-LINUX presenting" {print "Showing the hidden Design Space tabs window."; fflush()}
+    $0=="CRICUT-LINUX visible" {print "Design Space tabs window shown."; fflush()}
+    $0=="CRICUT-LINUX renderer-error" {print "Design Space renderer exited unexpectedly."; fflush()}
+    $0=="CRICUT-LINUX timeout" {print "Login window not ready. Check connectivity and the welcome screen."; fflush()}
+    END {if (!ready && !managed) {print "Cricut sign-in did not finish loading." > "/dev/stderr"; exit 1}}'

@@ -126,6 +126,10 @@ def serve(
     timeout=90,
     session_probe=False,
     wrapping_key=None,
+    offline_root=None,
+    provision=None,
+    from_settings=None,
+    save_credential=False,
     empty_draw=False,
 ):
     first = channel.receive()
@@ -133,7 +137,9 @@ def serve(
         channel.send(S.riPingReply)
         return
     mode = first.interaction
-    if mode == S.sbSession and not (session_probe or wrapping_key is not None):
+    if mode == S.sbSession and not (
+        session_probe or wrapping_key is not None or offline_root is not None
+    ):
         raise ProtocolError("Session checks disabled.")
     if mode not in (S.sbInspect, S.sbTrace, S.sbSession, S.riMATCUT):
         raise ProtocolError("Unsupported interaction.")
@@ -179,12 +185,26 @@ def serve(
         if mode == S.sbSession:
             if request.status != S.sbSession:
                 raise ProtocolError("Session check was not confirmed.")
-            high, low = session.check(
-                fd, wrapping_key, empty_draw=empty_draw, timeout=timeout
-            )
+            if offline_root is not None:
+                from slicebug.cricut import offline
+
+                high, low = offline.check(
+                    fd,
+                    offline_root,
+                    device.serial,
+                    provision=provision,
+                    from_settings=from_settings,
+                    save_credential=save_credential,
+                    empty_draw=empty_draw,
+                    timeout=timeout,
+                )
+            else:
+                high, low = session.check(
+                    fd, wrapping_key, empty_draw=empty_draw, timeout=timeout
+                )
             if empty_draw:
                 result = S.sbEmptyDrawClosed
-            elif wrapping_key is not None:
+            elif wrapping_key is not None or offline_root is not None:
                 result = S.sbSessionVerified
             else:
                 result = S.sbChallengeReceived
@@ -250,6 +270,26 @@ def main():
         "--session-probe", action="store_true", help="Allow one session envelope check."
     )
     access.add_argument(
+        "--offline",
+        action="store_true",
+        help="Verify a fresh session using the saved device and firmware credential.",
+    )
+    access.add_argument(
+        "--from-settings",
+        action="store_true",
+        help="Resolve the wrapping key natively from the cached bridge-settings.json.",
+    )
+    access.add_argument(
+        "--provision-settings",
+        action="store_true",
+        help="Resolve the wrapping key from cached bridge-settings.json, verify against idle status, then store with systemd-creds.",
+    )
+    access.add_argument(
+        "--provision-key-file",
+        metavar="FILE",
+        help="Verify an authorized key against idle status, then store it with systemd-creds.",
+    )
+    access.add_argument(
         "--wrapping-key-file",
         help="Private provisioned device key for protected status verification.",
     )
@@ -259,8 +299,12 @@ def main():
         help="Allow supervised BeginDraw and EndDraw with no vectors.",
     )
     args = parser.parse_args()
-    if args.empty_draw and not args.wrapping_key_file:
-        parser.error("--empty-draw requires --wrapping-key-file")
+    if args.empty_draw and not (
+        args.wrapping_key_file or args.offline or args.from_settings
+    ):
+        parser.error(
+            "--empty-draw requires --wrapping-key-file, --offline, or --from-settings"
+        )
     if sys.platform != "linux":
         parser.error("Linux required.")
     import termios
@@ -287,6 +331,19 @@ def main():
                 allow_trace=args.allow_trace,
                 timeout=args.timeout,
                 session_probe=args.session_probe,
+                offline_root=args.config_dir
+                if (
+                    args.offline
+                    or args.provision_key_file
+                    or args.from_settings
+                    or args.provision_settings
+                )
+                else None,
+                provision=args.provision_key_file,
+                from_settings=True
+                if (args.from_settings or args.provision_settings)
+                else None,
+                save_credential=args.provision_settings,
                 wrapping_key=session.load_wrapping_key(args.wrapping_key_file)
                 if args.wrapping_key_file
                 else None,

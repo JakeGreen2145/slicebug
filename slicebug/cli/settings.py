@@ -32,6 +32,11 @@ def settings_register_args(subparsers):
         help="Use a registered HTTPS loopback redirect with a private local certificate and key PEM (Linux).",
     )
     source.add_argument(
+        "--import-materials",
+        metavar="FILE",
+        help="Install a private Maker 3 material snapshot offline. Requires --save.",
+    )
+    source.add_argument(
         "--user-settings",
         metavar="FILE",
         help="An authorized Design Space UserSettings JSON export.",
@@ -66,6 +71,16 @@ def settings(args):
         not args.save or (args.login is None and not args.access_token_file)
     ):
         raise UserError("--with-materials requires --save and an online sign-in.")
+    if args.import_materials is not None:
+        if not args.save:
+            raise UserError("Use --save to install a material snapshot.")
+        count = machine_sync.import_snapshot(
+            machine_sync.destination(args.config_dir), args.import_materials
+        )
+        print(
+            f"Installed {count} Maker 3 materials offline. No network or USB commands."
+        )
+        return
     if args.check_auth:
         if args.save:
             raise UserError("--check-auth cannot save account settings.")

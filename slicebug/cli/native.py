@@ -38,6 +38,26 @@ def native_register_args(subparsers):
         help="Request and discard a fresh session envelope on an idle, unloaded machine.",
     )
     access.add_argument(
+        "--offline",
+        action="store_true",
+        help="Verify a fresh session using the saved device and firmware credential.",
+    )
+    access.add_argument(
+        "--from-settings",
+        action="store_true",
+        help="Verify a fresh session using the cached settings8 catalog natively on Linux.",
+    )
+    access.add_argument(
+        "--provision-settings",
+        action="store_true",
+        help="Resolve the wrapping key from cached settings8, verify against idle status, then store with systemd-creds.",
+    )
+    access.add_argument(
+        "--provision-key-file",
+        metavar="FILE",
+        help="Verify an authorized key against idle status, then store it with systemd-creds.",
+    )
+    access.add_argument(
         "--wrapping-key-file",
         help="Check encrypted status with a private, authorized 32-byte device key file.",
     )
