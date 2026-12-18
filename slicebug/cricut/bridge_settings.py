@@ -25,15 +25,15 @@ MAX_SIZE = 4 * 1024 * 1024
 CACHE_NAME = "bridge-settings.json"
 
 
-def _json(raw):
-    if len(raw) > MAX_SIZE:
+def _json(raw, *, limit=MAX_SIZE, expected=dict):
+    if len(raw) > limit:
         raise UserError("Settings response exceeds the size limit.")
     try:
         obj = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         raise UserError("Expected a JSON settings object.") from None
-    if not isinstance(obj, dict):
-        raise UserError("Expected a JSON settings object.")
+    if not isinstance(obj, expected):
+        raise UserError("Unexpected settings format.")
     return obj
 
 
@@ -84,7 +84,7 @@ def to_auth_data(settings):
     return PBUserSettings(settings8=value)
 
 
-def _get(connection, path, headers):
+def get_api(connection, path, headers, *, material_list=False):
     connection.request("GET", path, headers=headers)
     with connection.getresponse() as response:
         if response.status in (401, 403):
@@ -93,28 +93,47 @@ def _get(connection, path, headers):
             )
         if response.status != 200:
             raise UserError(f"Cricut settings request failed (HTTP {response.status}).")
-        return _json(response.read(MAX_SIZE + 1))
+        limit = 32 * 1024 * 1024 if material_list else MAX_SIZE
+        return _json(
+            response.read(limit + 1),
+            limit=limit,
+            expected=list if material_list else dict,
+        )
 
 
 def fetch(token_file):
     """Use an already authorized API session. No browser store access or redirects."""
-    token = _read(token_file, private=True, limit=16384).strip()
-    if not re.fullmatch(rb"[a-zA-Z0-9._~+/=-]+", token):
-        raise UserError("Invalid access token file format.")
-    headers = {
+    return fetch_authorized(read_token(token_file))
+
+
+def read_token(path):
+    return _read(path, private=True, limit=16384).strip()
+
+
+def auth_headers(token):
+    if len(token) > 16384 or not re.fullmatch(rb"[a-zA-Z0-9._~+/=-]+", token):
+        raise UserError("Invalid access token format.")
+    return {
         "Authorization": "Bearer " + token.decode("ascii"),
         "Accept": "application/json",
         "X-Cricut-Client": CLIENT,
     }
+
+
+def fetch_authorized(token):
+    """Use a bearer access token in memory for the two settings requests."""
+    headers = auth_headers(token)
     try:
         with closing(http.client.HTTPSConnection(API_HOST, timeout=20)) as conn:
-            account = _get(conn, "/v6/users/getloggedinuser", headers)
+            account = get_api(conn, "/v6/users/getloggedinuser", headers)
             identity = account.get("cricutId")
             if not isinstance(identity, (str, int)) or not re.fullmatch(
                 r"[1-9][0-9]{0,19}", str(identity)
             ):
                 raise UserError("Cricut did not supply a valid account ID.")
-            response = _get(conn, "/v4/Users/Settings", {**headers, "X-Local-ID": "0"})
+            response = get_api(
+                conn, "/v4/Users/Settings", {**headers, "X-Local-ID": "0"}
+            )
     except (OSError, http.client.HTTPException):
         raise UserError("Cricut HTTPS request failed.") from None
     # Match the client identity used on this request, including the version.
@@ -132,10 +151,15 @@ def save(config_root, settings):
     fields = select_fields(settings)
     to_auth_data(fields)
     dest = cache_path(config_root)
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = json.dumps(fields, ensure_ascii=False).encode()
     if len(raw) > MAX_SIZE:
         raise UserError("Settings exceed the cache size limit.")
+    atomic_write(dest, raw)
+
+
+def atomic_write(dest, raw):
+    """Replace a private cache only after the new data is fully written."""
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dest.parent)
     try:
         with os.fdopen(fd, "wb") as stream:

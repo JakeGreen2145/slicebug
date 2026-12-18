@@ -117,6 +117,12 @@ The experimental `--empty-draw` option additionally requires a loaded empty 12 �
 
 The protected frame layout, status check and empty drawing exchange have only been tested with synthetic data. Neither diagnostic authorizes live MATCUT. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
 
+## Offline material reference
+
+Run `slicebug catalog --sync` once while online. Then use `slicebug catalog` to display every row or `slicebug catalog "light cardstock"` to filter by name offline. Only `--sync` contacts Cricut Help. No account or USB connection is required.
+
+The CLI reads the Maker 3 and Maker 4 table from [Cricut’s published material guide](https://help.cricut.com/hc/en-us/articles/360009504773-Which-materials-can-I-cut-with-my-Cricut-smart-cutting-machine). It saves the date, names, pressure, multi-cut and blade columns in `~/.slicebug/maker3-reference.json`. Duplicate names are preserved. Failed downloads and unexpected table layouts leave the previous file intact. This reference has no machine IDs, calibration or complete tool settings. It is never used to drive the cutter.
+
 ## Account bridge settings
 
 In Design Space 10.16.114, the signed-in app requests user settings, adds account and application context, and can cache the result for offline use. Electron prepares the `authData.settings8` field before a device interaction. This field comes from account data. It is separate from the material profile, local pipe key and protected USB session.
@@ -131,7 +137,23 @@ slicebug settings --cached
 
 The first command checks decoding and protobuf serialization in memory. Only `--save` replaces the cache, and only after those checks succeed. It stores the two source fields in `~/.slicebug/bridge-settings.json` with mode 0600. The file is sensitive and unencrypted. Keep it out of Git and logs. To isolate accounts, supply a separate `--config-dir DIRECTORY` before the command for each account.
 
-The experimental online source is `slicebug settings --access-token-file FILE`. It requires an already authorized Cricut API bearer token in a private regular file owned by your Linux user (mode 0600). The CLI identifies itself as SliceBug, reads the account and settings from Cricut over HTTPS, and never follows redirects or saves the token. It does not sign in or read a browser profile. A My Account browser session alone returned HTTP 401 in testing. Successful API access with SliceBug is unverified. The online path has only passed simulated responses.
+## Browser authorization
+
+`slicebug settings --check-auth` checks [Cricut's public metadata](https://auth.cricut.com/.well-known/openid-configuration) without starting a login. This succeeded in live testing. The account, settings and machine catalog requests require API authorization. A signed-in My Account page alone returned HTTP 401 on the account and settings API. The machine catalog also returned HTTP 401 without a bearer token. Its challenge supplied no additional scope.
+
+Design Space 10.16.114 uses an authorization code, S256 PKCE and a registered HTTPS callback. Its login bundle defaults to `openid profile email` and adds `offline_access` to support refresh. The API audience is `https://apis.cricut.com/public`. The material request uses the common bearer interceptor. No dedicated material scope was observed. The [OpenID offline_access scope](https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess) concerns refresh tokens. SliceBug caches the received settings themselves.
+
+For an integration with its own Cricut-authorized public native client, use the registered client ID and loopback port. The callback must match `http://127.0.0.1:PORT/callback`. Omit the port option only if the registration allows dynamic ports. The desktop app's registration uses a different callback. A personal account alone does not supply a native client registration.
+
+```sh
+slicebug settings --login CLIENT_ID --callback-port PORT --save --with-materials
+slicebug settings --cached
+slicebug list-materials
+```
+
+The first command opens the system browser for a [native authorization code flow](https://www.rfc-editor.org/rfc/rfc8252.html). It identifies itself as SliceBug, requests only `openid` for the API audience and waits up to five minutes on IPv4 loopback. The CLI uses the access token in memory for one sync, ignores identity and refresh tokens and never reads browser storage. An already authorized bearer token in a user-owned mode 0600 regular file can also be supplied with `--access-token-file FILE` in place of the login and port options. No successful live account grant has been verified. A test exercised the loopback callback with simulated authorization and API responses.
+
+Omit `--with-materials` to check just the bridge settings without a machine. Including it reads the single attached Maker 3 serial from Linux sysfs, sends that serial to Cricut's material service and stores a private `maker3` profile for offline lookup. It sends no USB commands. Use a separate `--config-dir` per account and cutter. The sync refuses to replace an unrelated profile manifest. A machine profile contains no new calibration measurements.
 
 `slicebug cut PLAN.json --dry-run --use-cached-settings` checks the saved field alongside the plan. With a compatible external driver, `--use-cached-settings` explicitly selects this field for that job. Use a trusted driver and matching account configuration. A live job still requires a profile and pipe key. The checks establish message formatting only. They cannot authenticate a cutter or enable native tool motion.
 

@@ -4,6 +4,7 @@ import sys
 import traceback
 
 from slicebug.cli.bootstrap import bootstrap_register_args
+from slicebug.cli.catalog import catalog_register_args, show_catalog
 from slicebug.cli.cut import cut_register_args
 from slicebug.cli.list_materials import list_materials_register_args
 from slicebug.cli.list_tools import list_tools_register_args
@@ -28,6 +29,7 @@ def main():
     subparsers = parser.add_subparsers()
     native_register_args(subparsers)
     settings_register_args(subparsers)
+    catalog_register_args(subparsers)
     bootstrap_register_args(subparsers)
     list_materials_register_args(subparsers)
     list_tools_register_args(subparsers)
@@ -41,7 +43,7 @@ def main():
         sys.exit(1)
 
     try:
-        if args.cmd_handler is native or args.cmd_handler is settings:
+        if args.cmd_handler in (native, settings, show_catalog):
             return args.cmd_handler(args)
         config_root = os.path.abspath(os.path.expanduser(args.config_dir))
         config = Config.load(config_root, args.profile)

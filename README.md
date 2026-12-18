@@ -9,6 +9,9 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 
 | Command | Purpose |
 | --- | --- |
+| `slicebug catalog --sync` | Cache the [public Maker 3 material table](docs/linux.md#offline-material-reference) without signing in |
+| `slicebug catalog cardstock` | Search the reference offline by name |
+| `slicebug settings --check-auth` | Check Cricut’s public [sign-in configuration](docs/linux.md#browser-authorization) |
 | `slicebug settings --user-settings FILE` | [Prepare the account settings field](docs/linux.md#account-bridge-settings) offline without opening USB |
 | `slicebug session --probe` | [Request a new USB session envelope](docs/linux.md#stock-usb-session) on an idle, unloaded Maker 3 |
 | `slicebug device [PLAN.json]` | [Inspect the USB device and optionally compile the job](docs/linux.md#native-device-bridge) without motion |
