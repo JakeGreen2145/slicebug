@@ -1,11 +1,11 @@
 import os.path
 import shutil
-
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
 from slicebug.config.keys import Keys
-from slicebug.config.machine_profile import MachineProfiles, MachineProfile
+from slicebug.config.machine_profile import MachineProfile, MachineProfiles
 from slicebug.exceptions import UserError
 
 
@@ -54,29 +54,40 @@ class Config:
         )
 
     def create_dirs(self):
-        os.makedirs(self.config_root, exist_ok=True)
+        os.makedirs(self.config_root, mode=0o700, exist_ok=True)
         os.makedirs(self.plugin_root(), exist_ok=True)
         os.makedirs(MachineProfiles.profiles_root(self.config_root), exist_ok=True)
 
     def plugin_root(self):
         return os.path.join(self.config_root, "plugins")
 
-    def device_plugin_path(self):
-        path = os.path.join(
-            self.config_root, "plugins", "device-common", "CricutDevice.exe"
-        )
+    def device_command(self, driver):
+        if driver:
+            executable = shutil.which(driver)
+            if executable is None:
+                raise UserError(f"Cannot run device bridge: {driver}")
+            return [executable]
 
-        if not os.path.exists(path):
-            return None
+        path = os.path.join(self.plugin_root(), "device-common", "CricutDevice.exe")
+        if not os.path.isfile(path):
+            raise UserError(
+                "CricutDevice.exe is missing.",
+                "Import the device plugin or specify --driver.",
+            )
 
-        return path
+        if sys.platform == "linux":
+            wine = shutil.which("wine")
+            if not wine:
+                raise UserError(
+                    "Wine is missing.",
+                    "Use a compatible --driver or install Wine for the experimental Windows bridge.",
+                )
+            return [wine, path]
+        return [path]
 
     def usvg_path(self):
-        path = os.path.join(self.config_root, "plugins", "usvg", "usvg.exe")
-
-        if not os.path.exists(path):
-            path = shutil.which("usvg")
-            if path is None:
-                return None
-
-        return path
+        name = "usvg.exe" if sys.platform == "win32" else "usvg"
+        path = os.path.join(self.plugin_root(), "usvg", name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+        return shutil.which("usvg")

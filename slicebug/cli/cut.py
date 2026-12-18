@@ -1,13 +1,9 @@
 import argparse
 import json
+import math
 
 from slicebug.cricut.device_plugin import DevicePlugin
 from slicebug.cricut.material_settings import MaterialSettings
-from slicebug.cricut.protobufs.NativeModel_pb2 import (
-    PBAnalyticMachineSummary,
-    PBSize,
-    PBUserSettings,
-)
 from slicebug.cricut.protobufs.Bridge_pb2 import (
     PBBridgeSelectedTools,
     PBCommonBridge,
@@ -17,14 +13,19 @@ from slicebug.cricut.protobufs.Bridge_pb2 import (
     PBMatPathData,
     PBToolInfo,
 )
+from slicebug.cricut.protobufs.NativeModel_pb2 import (
+    PBAnalyticMachineSummary,
+    PBSize,
+    PBUserSettings,
+)
+from slicebug.cricut.tools import TOOLS_BY_PB_TOOL_TYPE, HeadType
 from slicebug.exceptions import ProtocolError, UserError
-from slicebug.plan.plan import Plan, PlanPathStep
-from slicebug.cricut.tools import HeadType, TOOLS_BY_PB_TOOL_TYPE
 from slicebug.plan.group_paths import (
     first_pen_path_in_group,
     first_tool_in_group,
     group_and_order_paths,
 )
+from slicebug.plan.plan import PLAN_DPI, Plan, PlanPathOp, PlanPathStep
 
 
 def cut_register_args(subparsers):
@@ -33,6 +34,16 @@ def cut_register_args(subparsers):
         "plan", type=argparse.FileType("r"), help="Path to your plan file."
     )
 
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate geometry and tools without opening a driver.",
+    )
+    mode.add_argument(
+        "--driver",
+        help="Executable implementing the CricutDevice stdin/stdout protocol.",
+    )
     parser.set_defaults(cmd_handler=cut)
     parser.set_defaults(cmd_needs_profile=True)
     parser.set_defaults(cmd_needs_keys=True)
@@ -98,19 +109,63 @@ def plan_mat_path_data(config, plan, grouped_paths):
     )
 
 
-def cut_inner(config, dev, plan):
-    grouped_paths = group_and_order_paths(plan)
+def preflight(plan, profile):
+    m = plan.material
+    if (
+        not plan.paths
+        or m.cricut_api_global_id <= 0
+        or not 0 < m.width <= min(plan.mat.width, 12) + 1e-6
+        or not 0 < m.height <= plan.mat.height + 1e-6
+        or plan.mat.height not in (12, 24)
+        or plan.mat.width not in (12, 13)
+    ):
+        raise UserError("Invalid material, mat dimensions or empty plan.")
+    groups = group_and_order_paths(plan)
+    for tool, paths in groups:
+        offset = profile.calibration_for_tool(tool) if profile else None
+        for path in paths:
+            if (
+                not path.steps
+                or path.steps[0].op != PlanPathOp.MOVE_TO
+                or not any(
+                    s.op in (PlanPathOp.LINE_TO, PlanPathOp.CURVE_TO)
+                    for s in path.steps
+                )
+            ):
+                raise UserError(
+                    "A path must begin with a move and contain a line or curve."
+                )
+            for step in path.steps:
+                if len(step.points) != step.op.point_count():
+                    raise UserError(f"Wrong number of points for {step.op.value}.")
+                for x, y in step.points:
+                    if offset:
+                        x, y = x + offset.x, y + offset.y
+                    if not (
+                        math.isfinite(x)
+                        and math.isfinite(y)
+                        and 0 <= x <= m.width * PLAN_DPI + 1e-6
+                        and 0 <= y <= m.height * PLAN_DPI + 1e-6
+                    ):
+                        raise UserError(
+                            f"{tool.name} has a point outside the material."
+                        )
 
-    material_settings = MaterialSettings.load(config.profile.material_settings_path())
-
-    if plan.material.cricut_api_global_id not in material_settings.materials:
+    if profile is None:
+        return groups, None
+    settings = MaterialSettings.load(profile.material_settings_path())
+    material = settings.materials.get(m.cricut_api_global_id)
+    if material is None:
         raise UserError(
-            f"Material with ID {plan.material.cricut_api_global_id} does not exist.",
-            "Try `slicebug list-materials` to view a list of supported materials and their IDs, then modify the plan to use a supported material.",
+            f"Unknown material {m.cricut_api_global_id}. Run slicebug list-materials."
         )
+    for tool, _ in groups:
+        if tool.cricut_api_name not in material.tools:
+            raise UserError(f"Material {material.name} lacks {tool.name}.")
+    return groups, material
 
-    material = material_settings.materials[plan.material.cricut_api_global_id]
 
+def cut_inner(config, dev, plan, grouped_paths, material):
     dev.send(
         PBCommonBridge(
             interaction=PBInteractionStatus.riMATCUT,
@@ -269,8 +324,7 @@ def cut_inner(config, dev, plan):
 
                 choice = dev.recv()
                 if choice.status == PBInteractionStatus.riMatUnloaded:
-                    print("Cutting aborted.")
-                    return
+                    raise UserError("Cutting aborted.")
                 elif choice.status == PBInteractionStatus.riPausePressed:
                     print("Cutting resumed.")
                     dev.recv(PBInteractionStatus.riWaitClear)
@@ -302,8 +356,6 @@ def cut_inner(config, dev, plan):
             case _:
                 raise ProtocolError(f"unexpected status in cut loop: {resp.status}")
 
-    print("Cutting finished.")
-
     dev.recv(PBInteractionStatus.riWaitOnMatUnload)
     print("Press the Load/Unload button to unload mat.")
 
@@ -311,20 +363,36 @@ def cut_inner(config, dev, plan):
     dev.recv(PBInteractionStatus.riMatUnloaded)
     dev.recv(PBInteractionStatus.riNeedRestartInteractionConfirmation)
 
+    print("Cutting finished.")
+
     # TODO:
     # status: riComplete
     # status: riCloseInteractionSuccess
 
 
 def cut(args, config):
-    if config.device_plugin_path() is None:
-        raise UserError(
-            "Device plugin is missing.", "Try running `slicebug bootstrap`."
+    try:
+        with args.plan:
+            plan = Plan.from_json(json.load(args.plan))
+        groups, material = preflight(plan, config.profile)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise UserError(f"Invalid plan or material data: {exc}") from exc
+
+    if args.dry_run:
+        print(
+            f"Mat height {plan.mat.height:g} in. Material ID {plan.material.cricut_api_global_id}."
         )
+        for tool, paths in groups:
+            print(f"Clamp {tool.head_type.name}: {tool.name} ({len(paths)} paths)")
+        if material is None:
+            print("No profile. Material compatibility and calibration unchecked.")
+        else:
+            plan_tool_info(config, material, groups).SerializeToString()
+            plan_mat_path_data(config, plan, groups).SerializeToString()
+            print(f"Profile checked for {material.name}.")
+        print("Dry run. No driver opened.")
+        return
 
-    plan = Plan.from_json(json.load(args.plan))
-
-    with DevicePlugin(
-        config.device_plugin_path(), config.keys.cricutdevice_request_key
-    ) as dev:
-        cut_inner(config, dev, plan)
+    command = config.device_command(args.driver)
+    with DevicePlugin(command, config.keys.cricutdevice_request_key) as dev:
+        cut_inner(config, dev, plan, groups, material)

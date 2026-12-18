@@ -9,15 +9,28 @@ from slicebug.cli.list_materials import list_materials_register_args
 from slicebug.cli.list_tools import list_tools_register_args
 from slicebug.cli.plan import plan_register_args
 from slicebug.config.config import Config
-from slicebug.exceptions import UserError
+from slicebug.cricut.linux_usb import status
+from slicebug.exceptions import ProtocolError, UserError
 from slicebug.version import VERSION
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--profile", help="pick a machine profile to use")
 
+    parser.add_argument(
+        "--config-dir",
+        default="~/.slicebug",
+        help="Private SliceBug configuration directory (default: %(default)s)",
+    )
     subparsers = parser.add_subparsers()
+    check = subparsers.add_parser(
+        "status", help="Read USB Maker 3 status on Linux without moving the cutter."
+    )
+    check.set_defaults(
+        cmd_handler=status, cmd_needs_profile=False, cmd_needs_keys=False
+    )
 
     bootstrap_register_args(subparsers)
     list_materials_register_args(subparsers)
@@ -32,22 +45,27 @@ def main():
         sys.exit(1)
 
     try:
-        config_root = os.path.expanduser("~/.slicebug")
+        if args.cmd_handler is status:
+            return status(args, None)
+        config_root = os.path.abspath(os.path.expanduser(args.config_dir))
         config = Config.load(config_root, args.profile)
 
-        if args.cmd_needs_profile and config.profile is None:
+        dry_run = getattr(args, "dry_run", False)
+        if args.cmd_needs_profile and config.profile is None and not dry_run:
             raise UserError(
                 "A machine profile is required to run this command, but it was not found.",
-                "Try running `slicebug bootstrap`.",
+                "Import your Design Space data or use --config-dir with a bootstrapped profile.",
             )
 
-        if args.cmd_needs_keys and config.keys is None:
+        if args.cmd_needs_keys and config.keys is None and not dry_run:
             raise UserError(
                 "Keys are required to run this command, but they were not found.",
-                "Try running `slicebug bootstrap`.",
+                "Import your Design Space data or use --config-dir with a bootstrapped profile.",
             )
 
         args.cmd_handler(args, config)
+    except (OSError, ProtocolError) as err:
+        sys.exit(f"Error: {err}")
     except UserError as err:
         message, resolution = err.args
         print(f"Error: {message}", file=sys.stderr)

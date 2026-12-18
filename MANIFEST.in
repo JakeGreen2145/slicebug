@@ -1,0 +1,4 @@
+include docs/*.md
+include examples/*.json examples/*.svg
+include packaging/*.rules
+include tests/*.py

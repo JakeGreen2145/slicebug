@@ -3,16 +3,18 @@ import hashlib
 import io
 import json
 import os.path
+import platform
 import re
 import shutil
+import sys
+import tarfile
+import tempfile
 import urllib.request
 import zipfile
-from collections import defaultdict
 
 from slicebug.config.keys import Keys
 from slicebug.config.machine_profile import MachineProfile, MachineProfiles
 from slicebug.exceptions import UserError
-
 
 USVG_DOWNLOAD_URL = (
     "https://github.com/RazrFalcon/resvg/releases/download/v0.27.0/usvg-win64.zip"
@@ -22,20 +24,28 @@ USVG_DOWNLOAD_SHA256 = (
 )
 
 
+LINUX_USVG_URL = "https://github.com/linebender/resvg/releases/download/v0.27.0/usvg-linux-x86_64.tar.gz"
+LINUX_USVG_SHA256 = "96a6338a63b3668bcbda48f494ae1f6ba6c5e9529ab34f802e5d24561966a7db"
+
+
 def bootstrap_register_args(subparsers):
     parser = subparsers.add_parser(
         "bootstrap",
-        help="Prepare slicebug for use by copying required information from Cricut Design Space.",
+        help="Set up SVG planning and optionally import Design Space data.",
     )
     parser.add_argument(
         "--design-space-path",
-        help="Path to where Cricut Design Space is installed. Defaults to %(default)s, you likely don't need to change this.",
-        default=os.path.expanduser("~/AppData/Local/Programs/Cricut Design Space"),
+        help="Design Space installation directory for optional device plugin import.",
+        default=None
+        if sys.platform == "linux"
+        else os.path.expanduser("~/AppData/Local/Programs/Cricut Design Space"),
     )
     parser.add_argument(
         "--design-space-profile-path",
-        help="Path to where Cricut Design Space stores your user data. Defaults to %(default)s, you likely don't need to change this.",
-        default=os.path.expanduser("~/.cricut-design-space"),
+        help="Design Space profile directory containing LocalData for materials import.",
+        default=None
+        if sys.platform == "linux"
+        else os.path.expanduser("~/.cricut-design-space"),
     )
 
     parser.set_defaults(cmd_handler=bootstrap)
@@ -54,7 +64,10 @@ def import_keys(cds_root, cds_profile_root, cds_user, config):
             rb"""\(\[((?:0x[0-9a-f]{1,2},){63}(?:0x[0-9a-f]{1,2}))\]\)"""
         )
         matches = list(re.finditer(obfuscation_key_pattern, asar))
-        assert len(matches) == 1
+        if len(matches) != 1:
+            raise UserError(
+                "Unsupported Design Space installation. Could not import settings."
+            )
         obfuscation_key = bytes(
             int(x, 16) for x in matches[0].group(1).decode().split(",")
         )
@@ -108,11 +121,12 @@ def import_machine_profiles(cds_profile_root, cds_users, config):
     # TODO: make this more user-friendly for the case where the same serial appears for multiple users?
     machines_found = []
     for user in cds_users:
+        settings = os.path.join(cds_profile_root, "LocalData", user, "MaterialSettings")
+        if not os.path.isdir(settings):
+            continue
         machines_found.extend(
             (subdir.name, subdir.path)
-            for subdir in os.scandir(
-                os.path.join(cds_profile_root, "LocalData", user, "MaterialSettings")
-            )
+            for subdir in os.scandir(settings)
             if subdir.is_dir()
         )
 
@@ -124,7 +138,7 @@ def import_machine_profiles(cds_profile_root, cds_users, config):
         print(
             "Make sure that you have logged into Cricut Design Space and made at least one cut there, then run this again."
         )
-        profiles_to_import = {}
+        raise UserError("No material profiles to import. Existing profiles kept.")
     elif len(machines_found) == 1:
         print(
             f"Found one machine {machines_found[0][0]}. Importing and setting it as default."
@@ -196,16 +210,54 @@ def download_usvg(config):
     print("usvg extracted.")
 
 
+def setup_linux_usvg(config):
+    if config.usvg_path():
+        print(f"Using {config.usvg_path()}")
+        return
+    if platform.machine() not in ("x86_64", "AMD64"):
+        raise UserError("Install native usvg 0.27.0 on PATH for this architecture.")
+    print("Downloading Linux usvg 0.27.0 from GitHub.")
+    try:
+        with urllib.request.urlopen(LINUX_USVG_URL, timeout=30) as response:
+            archive = response.read()
+    except OSError as exc:
+        raise UserError(
+            f"Cannot download usvg: {exc}", "Install usvg 0.27.0 on PATH."
+        ) from exc
+    if hashlib.sha256(archive).hexdigest() != LINUX_USVG_SHA256:
+        raise UserError("Linux usvg checksum mismatch. Nothing installed.")
+
+    directory = os.path.join(config.plugin_root(), "usvg")
+    os.makedirs(directory, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            path = os.path.join(staging, "usvg")
+            with tar.extractfile("usvg") as src, open(path, "wb") as dest:
+                shutil.copyfileobj(src, dest)
+            os.chmod(path, 0o700)
+            os.replace(path, os.path.join(directory, "usvg"))
+    print("Installed Linux usvg.")
+
+
 def bootstrap(args, config):
     config.create_dirs()
+    if sys.platform == "linux":
+        setup_linux_usvg(config)
+        if not args.design_space_profile_path:
+            if args.design_space_path:
+                raise UserError(
+                    "Also supply --design-space-profile-path to import the device plugin."
+                )
+            print("SVG planning is ready. No Design Space data imported.")
+            return
 
-    if not os.path.isdir(args.design_space_path):
+    if args.design_space_path is not None and not os.path.isdir(args.design_space_path):
         raise UserError(
             f"Cricut Design Space not found at {args.design_space_path}.",
             "Ensure that CDS is installed. If needed, specify a different path using --design-space-path.",
         )
 
-    if not os.path.isdir(args.design_space_profile_path):
+    if not os.path.isdir(os.path.join(args.design_space_profile_path, "LocalData")):
         raise UserError(
             f"Cricut Design Space profile not found at {args.design_space_profile_path}.",
             "Ensure that CDS is installed and has been used to make at least one cut. "
@@ -222,13 +274,15 @@ def bootstrap(args, config):
 
     if len(cds_users) == 0:
         raise UserError(
-            f"No user data found in the CDS profile.",
+            "No user data found in the CDS profile.",
             "Ensure that CDS has been used to make at least one cut.",
         )
 
-    import_plugins(args.design_space_path, config)
-    import_keys(
-        args.design_space_path, args.design_space_profile_path, cds_users[0], config
-    )
+    if args.design_space_path:
+        import_plugins(args.design_space_path, config)
+        import_keys(
+            args.design_space_path, args.design_space_profile_path, cds_users[0], config
+        )
     import_machine_profiles(args.design_space_profile_path, cds_users, config)
-    download_usvg(config)
+    if sys.platform != "linux":
+        download_usvg(config)

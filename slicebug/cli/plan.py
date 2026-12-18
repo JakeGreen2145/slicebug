@@ -8,17 +8,16 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass
 
-from slicebug.cricut.path_util_plugin import PathUtilPlugin
 from slicebug.cricut.tools import TOOLS_BY_NAME
+from slicebug.exceptions import UserError
 from slicebug.plan.plan import (
-    PlanMaterial,
+    PLAN_DPI,
+    Plan,
     PlanMat,
+    PlanMaterial,
     PlanPath,
     PlanPathStep,
-    Plan,
-    PLAN_DPI,
 )
-from slicebug.exceptions import ProtocolError, UserError
 
 SVG_NS_PREFIX = "{http://www.w3.org/2000/svg}"
 
@@ -99,7 +98,7 @@ def plan_register_args(subparsers):
     )
     parser.add_argument(
         "output_file",
-        type=argparse.FileType("w"),
+        type=str,
         help="Path where the plan will be saved.",
     )
     parser.add_argument(
@@ -107,7 +106,7 @@ def plan_register_args(subparsers):
         action="append",
         default=[],
         type=parse_color_tool_mapping,
-        help="Map a stroke color to a cutting tool. For example, 000000:fine_point_knife will cut along black lines, while ff0000:pen will draw along red lines.",
+        help="Map a stroke color to a cutting tool. For example, 000000:fine_point_blade will cut along black lines, while ff0000:pen will draw along red lines.",
     )
     parser.add_argument(
         "--material",
@@ -117,7 +116,7 @@ def plan_register_args(subparsers):
     )
 
     parser.set_defaults(cmd_handler=plan)
-    parser.set_defaults(cmd_needs_profile=True)
+    parser.set_defaults(cmd_needs_profile=False)
     parser.set_defaults(cmd_needs_keys=False)
 
 
@@ -134,7 +133,6 @@ def run_usvg(usvg_path, input_svg):
         )
 
         if result.returncode != 0:
-            error_details = result.stderr
             raise UserError(
                 f"Cannot read SVG. usvg says:\n{result.stderr}",
                 "Make sure you're using the right file.",
@@ -186,16 +184,16 @@ def parse_simplified_svg(tree):
             ]
             transform = transform.compose(Transform(*transform_params))
 
-        assert element.tag.startswith(
-            SVG_NS_PREFIX
-        ), f"Non-SVG tag {element.tag} in simplified SVG."
+        assert element.tag.startswith(SVG_NS_PREFIX), (
+            f"Non-SVG tag {element.tag} in simplified SVG."
+        )
         tag = element.tag[len(SVG_NS_PREFIX) :]
 
         if tag == "path":
             nonlocal paths
             nonlocal paths_without_stroke
 
-            stroke_color = element.attrib["stroke"].lower()
+            stroke_color = element.attrib.get("stroke", "none").lower()
             if stroke_color == "none":
                 paths_without_stroke += 1
                 return
@@ -234,8 +232,11 @@ def plan(args, config):
     if config.usvg_path() is None:
         raise UserError("usvg is missing.", "Try running `slicebug bootstrap`.")
 
-    simplified_svg = run_usvg(config.usvg_path(), args.input_file.read())
+    with args.input_file:
+        simplified_svg = run_usvg(config.usvg_path(), args.input_file.read())
     svg_tree = ET.fromstring(simplified_svg)
+    if args.material <= 0:
+        raise UserError("Use a positive material ID.")
 
     stroke_to_tool = dict(args.map)
 
@@ -261,7 +262,9 @@ def plan(args, config):
 
     # 13x12 is what CDS seems to be using when cutting on a regular 12x12 mat.
     # it's unclear whether this affects anything.
-    mat = PlanMat(width=13.0, height=12.0)
+    if not (0 < material_width <= 12.000001 and 0 < material_height <= 24.000001):
+        raise UserError("SVG must fit a 12 x 12 or 12 x 24 inch mat.")
+    mat = PlanMat(width=13.0, height=24.0 if material_height > 12.000001 else 12.0)
     material = PlanMaterial(
         width=material_width,
         height=material_height,
@@ -288,4 +291,11 @@ def plan(args, config):
         paths=paths,
     )
 
-    json.dump(plan.to_json(), args.output_file, indent=4)
+    if not paths:
+        raise UserError("No paths selected. Use --map to match at least one stroke.")
+    if os.path.exists(args.output_file) and os.path.samefile(
+        args.output_file, args.input_file.name
+    ):
+        raise UserError("The SVG and output plan must use different files.")
+    with open(args.output_file, "w", encoding="utf-8") as output:
+        json.dump(plan.to_json(), output, indent=4)
