@@ -24,11 +24,11 @@ def feed_mat(fd, action, timeout, *, cardstock=False):
         )
     print(
         (
-            "Use a 12 × 12 mat with flat, secured cardstock. "
+            "Use a 12 × 12 mat with flat, secured cardstock. Secure any installed tools and close both clamps. "
             if cardstock
-            else "Use an empty 12 × 12 inch mat. "
+            else "Use an empty 12 × 12 inch mat. Empty and close both clamps. "
         )
-        + "Empty and close both clamps, open the lid and tray, and clear both sides of the rollers.",
+        + "Open the lid and tray and clear both sides of the rollers.",
         flush=True,
     )
     usb.clear_button(fd, usb.LOAD)

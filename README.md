@@ -16,6 +16,7 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 | `slicebug session --probe` | [Request a new USB session envelope](docs/linux.md#stock-usb-session) on an idle, unloaded Maker 3 |
 | `slicebug device [PLAN.json]` | [Inspect the USB device and optionally compile the job](docs/linux.md#native-device-bridge) without motion |
 | `slicebug plot PLAN.json --tool pen --check` | [Check a cardstock job](docs/linux.md#native-cardstock-jobs) and read the connected machine’s pressure calibration without arming motion |
+| `slicebug plot PLAN.json --all-tools` | [Score, draw and cut on one loaded mat](docs/linux.md#multi-tool-folding-card) with a fresh physical Go press per stage |
 | `slicebug status` | Read position, buttons and mat state |
 | `slicebug mat load` | Prepare an empty 12 × 12 inch mat for a physical Load press |
 | `slicebug move 6 4 8 3` | Move to X 6, Y 4 then X 8, Y 3 in inches after a physical Go press |

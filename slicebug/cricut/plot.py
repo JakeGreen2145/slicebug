@@ -3,13 +3,14 @@
 import itertools
 import json
 import math
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
 
 from slicebug.config.machine_profile import MachineProfiles
 from slicebug.cricut import linux_usb as usb
-from slicebug.cricut import offline
+from slicebug.cricut import maker3, offline
 from slicebug.cricut.bridge import serial
 from slicebug.cricut.vectors import vector_bodies
 from slicebug.exceptions import UserError
@@ -94,6 +95,8 @@ class Job:
             if self.empty_clamps
             else f"{self.tool} in Clamp {clamp}"
         )
+        if self.tool == "pen" and not self.empty_clamps:
+            label += f" ({self.strokes[0].color})"
         print(f"{self.material}, {label}, {self.grams} g, {self.passes} pass(es).")
         print(
             f"{len(self.strokes)} stroke(s), X {min(x):g}–{max(x):g}, Y {min(y):g}–{max(y):g} inches.",
@@ -121,16 +124,50 @@ def speed_state(mode):
     )
 
 
-def prepare(plan, profile, name, *, empty_clamps=False):
+def prepare_jobs(plan, profile, name=None, *, empty_clamps=False):
+    """Validate the entire selection before arming the first stage."""
     if plan.mat.height != 12 or plan.material.cricut_api_global_id not in CARDSTOCK:
         raise UserError("Use a 12 × 12 mat and light, medium or heavy cardstock.")
     groups, material = preflight(plan, profile)
-    chosen = [(tool, paths) for tool, paths in groups if tool.name == name]
-    if not chosen or name not in TOOLS:
+    jobs = []
+    for tool, paths in groups:
+        if name is not None and tool.name != name:
+            continue
+        if tool.name not in TOOLS:
+            raise UserError(f"Unsupported Maker 3 tool: {tool.name}.")
+        # Dict order preserves the first appearance of each ink color.
+        colors = {}
+        for path in paths:
+            color = path.color
+            if tool.name == "pen":
+                if not isinstance(color, str) or not re.fullmatch(
+                    r"#?[a-fA-F0-9]{6}", color
+                ):
+                    raise UserError("Use six-digit RGB pen colors.")
+                color = color.lstrip("#").lower()
+            colors.setdefault(color, []).append(path)
+        if name and len(colors) > 1:
+            raise UserError(
+                "Use --all-tools to pause between pen colors or split the plan."
+            )
+        for batch in colors.values():
+            jobs.append(
+                _stage(plan.material, material, profile, tool, batch, empty_clamps)
+            )
+    if not jobs:
         raise UserError("Requested tool is absent or unsupported.")
-    tool, paths = chosen[0]
-    if len({path.color for path in paths}) != 1:
-        raise UserError("Split pen colors into separate plans.")
+    return jobs
+
+
+def prepare(plan, profile, name, *, empty_clamps=False):
+    """Select a single tool from a plan."""
+    if name is None:
+        raise UserError("Choose one tool.")
+    return prepare_jobs(plan, profile, name, empty_clamps=empty_clamps)[0]
+
+
+def _stage(m, material, profile, tool, paths, empty_clamps):
+    name = tool.name
     mode = material.tools[tool.cricut_api_name].pb_tool.precisionMode
     if not (
         0 < mode.minPressure <= mode.pressure <= min(mode.maxPressure, TOOLS[name][2])
@@ -138,8 +175,7 @@ def prepare(plan, profile, name, *, empty_clamps=False):
         and all(v == mode.pressure for v in mode.multiPressure)
     ):
         raise UserError("Unsupported pressure or pass count.")
-    strokes = tuple(compile_strokes(chosen, profile))
-    m = plan.material
+    strokes = tuple(compile_strokes([(tool, paths)], profile))
     if any(
         not (
             1.25 <= x <= min(11, m.width - 0.25)
@@ -187,7 +223,7 @@ def run(port, fd, args):
             raise UserError(
                 "Select a single local material profile matching this Maker 3."
             )
-        job = prepare(
+        jobs = prepare_jobs(
             Plan.from_json(json.load(args.plan)),
             matches[0],
             args.tool,
@@ -202,12 +238,45 @@ def run(port, fd, args):
         OverflowError,
     ) as exc:
         raise UserError("Invalid plan or local material profile.") from exc
-    job.describe()
-    if args.check:
+    execute(fd, root, device, jobs, check=args.check, timeout=args.timeout)
+
+
+def execute(fd, root, device, jobs, *, check, timeout):
+    """Keep exclusive ownership of one mat. No job or stage is retried."""
+    if check:
         if usb.poll_status(fd) not in (usb.IDLE, usb.LOADED) or usb.buttons(fd):
             raise RuntimeError("Expected an idle Maker 3.")
-        job.setup(fd)
+    else:
+        maker3.check_loaded(fd)
+    # For a multi-stage run validate all calibrations before any motion.
+    # The session also reads the current stage's calibration before Go.
+    if check or len(jobs) > 1:
+        for job in jobs:
+            job.setup(fd)
+    if check:
+        for job in jobs:
+            job.describe()
         print("Pressure calibration checked. No job sent.")
         return
-    offline.check(fd, root, device, job=job, timeout=args.timeout)
-    print("EndDraw acknowledged and loaded state verified. Inspect the result.")
+    if (
+        not jobs[0].empty_clamps
+        and len(jobs) > 1
+        and jobs[-1].tool == "fine_point_blade"
+    ):
+        print(
+            "The fine-point blade can stay in B throughout. Swap the stylus and pens in A only when stopped."
+        )
+    for index, job in enumerate(jobs, 1):
+        if index > 1:
+            print(
+                "Keep the mat loaded. Wait for all motion to stop before changing tools."
+            )
+        print(f"Stage {index} of {len(jobs)}")
+        job.describe()
+        offline.check(fd, root, device, job=job, timeout=timeout)
+        maker3.check_loaded(fd)
+        print(
+            f"Stage {index} complete. EndDraw acknowledged and loaded state verified.",
+            flush=True,
+        )
+    print("Job complete. Inspect the result.")

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="5in" viewBox="0 0 288 360">
+  <g fill="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <path id="crease" stroke="#ff0000" d="M102 216 H240"/>
+    <g stroke="#0000ff">
+      <circle id="left" cx="158" cy="274.5" r="21"/>
+      <path id="left-spark" d="M132 255 L127 251 M138 248 L135 242 M128 263 L122 262"/>
+    </g>
+    <g stroke="#008080">
+      <circle id="right" cx="184" cy="274.5" r="21"/>
+      <path id="right-spark" d="M210 294 L215 298 M204 301 L207 307 M214 286 L220 287"/>
+    </g>
+    <path id="outline" stroke="#000000" d="M171 99 H233 L243 109 V323 L233 333 H109 L99 323 V109 L109 99 Z"/>
+  </g>
+</svg>

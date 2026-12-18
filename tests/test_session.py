@@ -286,6 +286,70 @@ class SessionTests(unittest.TestCase):
             [session.encode(KEY, c) for c in commands],
         )
 
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_buffered_draw_only_polls_status_after_end(self, sleep):
+        self.arm()
+        job = Mock()
+        job.setup.return_value = []
+        job.vectors.return_value = []
+        settling = session.encode(KEY, bytes.fromhex("60 0a 01 00 00 00 00 00 00"))
+        self.transfer.side_effect = [
+            RESET_ACK,
+            ENVELOPE,
+            LOADED,
+            BEGIN_ACK,
+            END_ACK,
+            settling,
+            settling,
+            LOADED,
+        ]
+        session.check(7, WRAPPING, job=job)
+        self.assertEqual(
+            [c.args[1] for c in self.transfer.call_args_list[2:]],
+            [STATUS, BEGIN, END, STATUS, STATUS, STATUS],
+        )
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_buffered_draw_expires_without_resending(self, sleep):
+        self.arm()
+        job = Mock()
+        job.setup.return_value = job.vectors.return_value = []
+        settling = session.encode(KEY, session.DRAW_SETTLING[2:])
+        self.transfer.side_effect = [
+            RESET_ACK,
+            ENVELOPE,
+            LOADED,
+            BEGIN_ACK,
+            END_ACK,
+            settling,
+            settling,
+        ]
+        with (
+            patch.object(session.time, "monotonic", side_effect=[0, 0.1, 91]),
+            self.assertRaisesRegex(RuntimeError, "EndDraw unconfirmed"),
+        ):
+            session.check(7, WRAPPING, job=job)
+        self.assertEqual(self.transfer.call_count, 7)
+
+    @patch("slicebug.cricut.session.time.sleep")
+    def test_buffered_draw_mat_loss_is_terminal(self, sleep):
+        self.arm()
+        job = Mock()
+        job.setup.return_value = job.vectors.return_value = []
+        settling = session.encode(KEY, session.DRAW_SETTLING[2:])
+        self.transfer.side_effect = [
+            RESET_ACK,
+            ENVELOPE,
+            LOADED,
+            BEGIN_ACK,
+            END_ACK,
+            settling,
+            IDLE,
+        ]
+        with self.assertRaisesRegex(RuntimeError, "EndDraw unconfirmed"):
+            session.check(7, WRAPPING, job=job)
+        self.assertEqual(self.transfer.call_count, 7)
+
     def test_missing_go_and_setup_failure_never_start_job(self):
         self.poll_status.return_value = usb.LOADED
         self.wait_for_button.side_effect = RuntimeError("timeout")

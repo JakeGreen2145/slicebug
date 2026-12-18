@@ -30,11 +30,17 @@ def native_register_args(subparsers):
     device.set_defaults(cmd_handler=native, motion="device")
     plot = subparsers.add_parser(
         "plot",
-        help="Run one supervised cardstock tool from a plan on a loaded 12 × 12 mat.",
+        help="Run supervised cardstock jobs on a loaded 12 × 12 mat.",
     )
     plot.add_argument("plan", type=argparse.FileType("r"))
-    plot.add_argument(
-        "--tool", required=True, choices=("pen", "scoring_stylus", "fine_point_blade")
+    selection = plot.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
+        "--tool", choices=("pen", "scoring_stylus", "fine_point_blade")
+    )
+    selection.add_argument(
+        "--all-tools",
+        action="store_true",
+        help="Run every stage on one mat, with a new Go press per tool or pen color.",
     )
     plot.add_argument(
         "--empty-clamps",
@@ -108,7 +114,12 @@ def native_register_args(subparsers):
             name,
             help=help_text,
             description=help_text
-            + " Remove all tools, close the empty clamps, open the lid and tray, and keep clear."
+            + (
+                " Use empty clamps for a bare mat. With --cardstock, secure any installed tools and close both clamps."
+                if name == "mat"
+                else " Remove all tools and close the empty clamps."
+            )
+            + " Open the lid and tray, and keep clear."
             + (
                 " Remove the mat before starting."
                 if name in ("home-z", "tool-check")

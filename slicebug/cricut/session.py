@@ -18,6 +18,8 @@ from slicebug.cricut import maker3
 STATUS = b"\x60\x00\x00\x00"
 BEGIN = b"\x21\x00\x00\x00"
 END = b"\x22\x00\x00\x00"
+# Observed after EndDraw on a loaded Maker 3 before it returned to idle.
+DRAW_SETTLING = bytes.fromhex("00 09 60 0a 01 00 00 00 00 00 00")
 
 
 def load_wrapping_key(path):
@@ -164,7 +166,7 @@ def check(
             print(
                 "Rehearsal uses real tool motion. Remove both tools, close both clamps and keep clear."
                 if job.empty_clamps
-                else "Check the cardstock and tool. Close both clamps with the other clamp empty. Keep clear.",
+                else "Check the cardstock and selected tool. Secure both clamps and keep clear.",
                 flush=True,
             )
         else:
@@ -204,10 +206,15 @@ def check(
             for body in job.vectors():
                 _ack(fd, key, body)
         _ack(fd, key, END)
-        # EndDraw may be acknowledged before the rollers settle. Make a
-        # single protected status check and require the exact loaded state.
-        time.sleep(1.0 if job is None else 3.0)
+        # An acknowledgement can precede the end of buffered motion.
+        # Poll only status and only while the known loaded transition persists.
+        time.sleep(1.0)
         final = _exchange(fd, key, STATUS)
+        if job is not None and final == DRAW_SETTLING:
+            deadline = time.monotonic() + 90
+            while final == DRAW_SETTLING and time.monotonic() < deadline:
+                time.sleep(0.5)
+                final = _exchange(fd, key, STATUS)
         if final != expected:
             detail = (
                 f"status {final.hex(' ')}"

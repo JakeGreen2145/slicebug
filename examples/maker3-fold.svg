@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="8in" viewBox="0 0 288 576">
+  <g fill="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <path id="outline" stroke="#000000" d="M171 288 H243 V528 C243 534.627 237.627 540 231 540 H111 C104.373 540 99 534.627 99 528 V288 Z"/>
+    <g stroke="#0000ff">
+      <path id="ridge" d="M117 493 L146 459 L170 482 L190 466 L225 493 Z"/>
+      <path id="snow" d="M135 472 L144 474 L148 470 L155 474 L160 472"/>
+      <path id="sun" d="M197 446 C197 451.523 192.523 456 187 456 C181.477 456 177 451.523 177 446 C177 440.477 181.477 436 187 436 C192.523 436 197 440.477 197 446 Z"/>
+      <path id="lake" d="M132 501 H176 M182 501 H211 M146 509 H195 M160 517 H182"/>
+    </g>
+    <path id="fold" stroke="#ff0000" d="M102 414 H240"/>
+  </g>
+</svg>

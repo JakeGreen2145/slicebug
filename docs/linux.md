@@ -78,7 +78,7 @@ Map each desired stroke color explicitly. Unmapped strokes are skipped. Material
 
 ## Native device bridge
 
-Run `slicebug device` to inspect one connected USB Maker 3 through the Linux subprocess. It reports status, panel buttons and four axis readings. No Wine, Windows executable, account data or machine profile is needed. The native bridge supports the SliceBug framing and part of the interaction protocol. It stops a live MATCUT request before loading because the stock tool session is still unavailable.
+Run `slicebug device` to inspect one connected USB Maker 3 through the Linux subprocess. It reports status, panel buttons and four axis readings. No Wine, Windows executable, account data or machine profile is needed. The native bridge supports the SliceBug framing and part of the interaction protocol. It stops live MATCUT requests before loading. The separate `plot` command runs tools directly over USB.
 
 To exercise the job parser and geometry compiler with no motion, run the following from the checkout. Planning requires the SVG converter installed by `slicebug bootstrap`. Material ID 19 is a placeholder for the example.
 
@@ -105,7 +105,7 @@ Static checks against the Windows 10.16.114 helpers matched the existing 101 fie
 
 ## Native cardstock jobs
 
-The experimental Linux `plot` command opens the Maker 3 directly over USB. It needs the matching local material profile and a [sealed credential for the current firmware](#stock-usb-session). No network, Electron or Wine process is involved. Only one selected tool runs per invocation. It never changes firmware or writes pressure calibration.
+The experimental Linux `plot` command opens the Maker 3 directly over USB. It needs the matching local material profile and a [sealed credential for the current firmware](#stock-usb-session). No network, Electron or Wine process is involved. Select one tool with `--tool` or the entire plan with `--all-tools`. It never changes firmware or writes pressure calibration.
 
 [The line test](../examples/maker3-lines.json) uses a 4 × 11 inch piece of light cardstock (material 218) secured flat at the top left of a 12 × 12 mat. Each tool has a separate half-inch line, from X 1.5 to 2 inches. Run one step at a time, stay with the machine and keep the carriage and both sides of the mat path clear. The operator must check the installed tool, cardstock and mat alignment. The CLI cannot detect those.
 
@@ -123,15 +123,46 @@ The experimental Linux `plot` command opens the Maker 3 directly over USB. It ne
 
 If any step fails, stay clear until everything stops. Inspect the machine, mat and tool before deciding whether to continue. The CLI stops on an unexpected response and never resends a path automatically. Already buffered commands may still execute.
 
+### Multi-tool folding card
+
+The [folding card](../examples/maker3-fold.svg) fits on flat 4 × 8 inch light cardstock or larger, aligned to the top left of a 12 × 12 mat. The layout uses X 1.375–3.375 and Y 4–7.5 inches so it clears the three line tests. The [compiled plan](../examples/maker3-fold.json) is ready to use. Rebuild it from the project directory after editing the SVG with
+
+```sh
+slicebug plan examples/maker3-fold.svg examples/maker3-fold.json --material 218 \
+  --map ff0000:scoring_stylus --map 0000ff:pen --map 000000:fine_point_blade
+slicebug plot examples/maker3-fold.json --all-tools --check
+```
+
+Load the mat using the instructions above. Run `slicebug plot examples/maker3-fold.json --all-tools --timeout 300`. Keep the same mat loaded between stages. The CLI verifies all selected paths, material settings and pressure tables before starting. It holds the USB port until the job ends. For a rehearsal, remove all tools before starting and add `--empty-clamps`.
+
+1. Install the scoring stylus in A and the fine-point blade housing in B. Score the fold first. The blade can remain in B throughout.
+2. When the CLI reports stage completion and the machine has stopped, replace the stylus with a pen in A. The drawing has mountains, a circular sun and four separate lake lines.
+3. Wait for stage completion and a full stop. Leave the pen in A and the fine-point blade in B. The final stage cuts the outline with square and rounded corners.
+4. After the job completes and the cutter stops, unload the mat with the flashing arrows using `slicebug mat unload --cardstock`. Inspect the back of the cut and fold along the crease.
+
+For each stage, check the CLI tool and material, close both clamps and stand clear after pressing flashing Go once. A fresh Go press is required per stage. The timer is per button prompt. A failed stage cancels the rest of the job. Do not restart the entire file on a partly cut sheet.
+
+### Two-color test on 80 lb cover
+
+The [rings design](../examples/maker3-rings.svg) uses 4 × 5 inches of medium cardstock (80 lb cover, 216 gsm, material 19). Use two standard pens with distinct colors. The two RGB values identify the pen changes. Choose the actual ink colors when loading the pens.
+
+```sh
+slicebug plot examples/maker3-rings.json --all-tools --check
+```
+
+Load the stock and use `slicebug plot examples/maker3-rings.json --all-tools --timeout 300`. Leave the blade in B. In A, use the stylus, first pen (left ring) and second pen (right ring) in order. The final Go runs the blade. Check for two overlapping circles, three detached marks beside each ring and a continuous cut around the clipped corners.
+
 ### Hardware validation
 
-On a stock Maker 3 running firmware 10.165, the installed Linux CLI ran the sample over USB with networking disabled, access to the local profile and a sealed device credential. With the pen fully seated, the operator observed a continuous half-inch line. The scoring stylus produced a visible crease with the paper intact. The fine-point blade cut a clean half-inch slit through the cardstock in one pass. The controller returned to idle after each operation, and the mat unloaded normally. The local light-cardstock profile requested 100 g for the pen, 400 g for the stylus and 214 g for the blade. Actual force was not measured. Only these short straight strokes were physically verified. Curves, corners, multi-pass cuts, other weights and longer jobs still need testing.
+On a stock Maker 3 running firmware 10.165, the installed Linux CLI ran the sample over USB with networking disabled, access to the local profile and a sealed device credential. With the pen fully seated, the operator observed a continuous half-inch line. The scoring stylus produced a visible crease with the paper intact. The fine-point blade cut a clean half-inch slit through the cardstock in one pass. The controller returned to idle after each operation, and the mat unloaded normally. The local light-cardstock profile requested 100 g for the pen, 400 g for the stylus and 214 g for the blade. Actual force was not measured.
+
+The folding card test kept both clamps populated and the same mat loaded. Scoring and seven pen strokes finished without stray cuts. The first run stopped after the drawing because the controller was still finishing buffered motion. The outline ran separately with `--tool fine_point_blade` and left no stray ink. The fold was centered, the corners were clean and the outline released without a tab. The CLI now polls only status during the observed loaded transition for up to 90 seconds. A different unexpected state stops the job. No vector is replayed.
 
 ### Plan limits
 
-Use a version 2 SliceBug plan. Coordinates are in points (72 per inch). The runner accepts stock light (218), medium (19) and heavy (211) cardstock profiles. It reads the precision pressure and pass count, interpolates the connected cutter’s low-force calibration for the chosen clamp, and compares the duplicate values in each of the 16 rows. Small jobs use XY speeds capped at 2 inches per second on strokes and 4 in travel. Choose a single pen color per run. The runner limits each tool to 64 planned positions and 24 inches of strokes including passes, with coordinates from 1.25 to 11 inches and a quarter-inch minimum margin at the far edges of the material. It does not compensate for blade drag around corners.
+Use a version 2 SliceBug plan. Coordinates are in points (72 per inch). The runner accepts stock light (218), medium (19) and heavy (211) cardstock profiles. It reads the precision pressure and pass count, interpolates the connected cutter’s low-force calibration for the chosen clamp, and compares the duplicate values in each of the 16 rows. Small jobs use XY speeds capped at 2 inches per second on strokes and 4 in travel. For multiple pen colors, `--all-tools` groups paths by RGB color in first-use order with a separate Go press per color. Single-tool mode requires one pen color. The runner limits each stage to 64 planned positions and 24 inches of strokes including passes, with coordinates from 1.25 to 11 inches and a quarter-inch minimum margin at the far edges of the material. It does not compensate for blade drag around corners.
 
-`--empty-clamps` is a supervised rehearsal of the same path and pressure. `--check` is the read-only option. The CLI selects only the requested tool from a multi-tool plan and applies any local tool calibration. Each stroke includes travel to the start, lowering at the start, movement along the stroke, and lifting at the end. Each step requires a matching protected reply. The previous `device --trace` command continues to use optical travel with empty clamps.
+`--empty-clamps` is a supervised rehearsal of the same path and pressure. `--check` is the read-only option. The CLI applies local calibration for each tool. With `--tool` it executes only that tool’s paths. Each stroke includes travel to the start, lowering at the start, movement along the stroke, and lifting at the end. Each step requires a matching protected reply. The previous `device --trace` command continues to use optical travel with empty clamps.
 
 ## Stock USB session
 
