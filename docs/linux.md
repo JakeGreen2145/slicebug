@@ -109,13 +109,31 @@ Close other cutter software and unload the mat. Run `slicebug session --probe` t
 
 On the test Maker 3 the firmware lookup value was 10.165. The stock firmware returned a 48-byte envelope and the readings stayed unchanged. A successful probe establishes that the machine answered NewAES. It cannot establish that the host has the right key.
 
-In both Windows 10.16.114 helpers, the catalog lookup starts with an empty PBMachineMaterialsSettingsV2 message and relies on data supplied by the desktop bridge. SliceBug sends that input in authData.settings8. The stock device supplies the wrapped session reply. The local bridge pipe key, the overall Design Space settings blob and the model-specific wrapping key are different inputs. A Linux install with only the USB cutter lacks the last one. The Linux bridge does not decode Design Space settings or retrieve a key from the cutter.
+In both Windows 10.16.114 helpers, the catalog lookup starts with an empty PBMachineMaterialsSettingsV2 message and relies on data supplied by the desktop bridge. SliceBug sends that input in authData.settings8. The stock device supplies the wrapped session reply. The local bridge pipe key, the overall Design Space settings blob and the model-specific wrapping key are different inputs. A Linux install with only the USB cutter lacks the last one. The [settings command](#account-bridge-settings) prepares the outer bridge field. The native USB driver cannot yet resolve the model-specific material inside it.
 
 For developers with an authorized, already resolved 32-byte binary wrapping key for this machine and firmware, `slicebug session --wrapping-key-file PATH` verifies an encrypted status exchange while unloaded. Use a private regular file owned by the current user, mode 0600. Never pass key bytes on the command line. No session bytes are logged or saved by this command. Never use guessed keys.
 
 The experimental `--empty-draw` option additionally requires a loaded empty 12 × 12 mat and a fresh physical Go press. Remove both tools, close the empty clamps, open the lid and tray, clear the full carriage and mat path, and remain present. After a verified protected status it sends BeginDraw and EndDraw without vectors and verifies status again. A failure can leave session state uncertain. Stop and inspect the machine before continuing. No automatic retries or fallback to plaintext.
 
 The protected frame layout, status check and empty drawing exchange have only been tested with synthetic data. Neither diagnostic authorizes live MATCUT. The native bridge uses private statuses 40005–40008 for the session request and its three possible success levels.
+
+## Account bridge settings
+
+In Design Space 10.16.114, the signed-in app requests user settings, adds account and application context, and can cache the result for offline use. Electron prepares the `authData.settings8` field before a device interaction. This field comes from account data. It is separate from the material profile, local pipe key and protected USB session.
+
+The Linux `settings` command works without USB, Wine or a Windows installation. With a private copy of your own Design Space `LocalData/<account>/UserSessionData/UserSettings` JSON containing both `settings3` and `settings8`, run
+
+```sh
+slicebug settings --user-settings /private/path/UserSettings
+slicebug settings --user-settings /private/path/UserSettings --save
+slicebug settings --cached
+```
+
+The first command checks decoding and protobuf serialization in memory. Only `--save` replaces the cache, and only after those checks succeed. It stores the two source fields in `~/.slicebug/bridge-settings.json` with mode 0600. The file is sensitive and unencrypted. Keep it out of Git and logs. To isolate accounts, supply a separate `--config-dir DIRECTORY` before the command for each account.
+
+The experimental online source is `slicebug settings --access-token-file FILE`. It requires an already authorized Cricut API bearer token in a private regular file owned by your Linux user (mode 0600). The CLI identifies itself as SliceBug, reads the account and settings from Cricut over HTTPS, and never follows redirects or saves the token. It does not sign in or read a browser profile. A My Account browser session alone returned HTTP 401 in testing. Successful API access with SliceBug is unverified. The online path has only passed simulated responses.
+
+`slicebug cut PLAN.json --dry-run --use-cached-settings` checks the saved field alongside the plan. With a compatible external driver, `--use-cached-settings` explicitly selects this field for that job. Use a trusted driver and matching account configuration. A live job still requires a profile and pipe key. The checks establish message formatting only. They cannot authenticate a cutter or enable native tool motion.
 
 ## Materials and the device bridge
 

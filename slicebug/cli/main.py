@@ -9,6 +9,7 @@ from slicebug.cli.list_materials import list_materials_register_args
 from slicebug.cli.list_tools import list_tools_register_args
 from slicebug.cli.native import native, native_register_args
 from slicebug.cli.plan import plan_register_args
+from slicebug.cli.settings import settings, settings_register_args
 from slicebug.config.config import Config
 from slicebug.exceptions import ProtocolError, UserError
 from slicebug.version import VERSION
@@ -26,6 +27,7 @@ def main():
     )
     subparsers = parser.add_subparsers()
     native_register_args(subparsers)
+    settings_register_args(subparsers)
     bootstrap_register_args(subparsers)
     list_materials_register_args(subparsers)
     list_tools_register_args(subparsers)
@@ -39,8 +41,8 @@ def main():
         sys.exit(1)
 
     try:
-        if args.cmd_handler is native:
-            return native(args)
+        if args.cmd_handler is native or args.cmd_handler is settings:
+            return args.cmd_handler(args)
         config_root = os.path.abspath(os.path.expanduser(args.config_dir))
         config = Config.load(config_root, args.profile)
 

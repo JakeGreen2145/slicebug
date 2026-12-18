@@ -9,6 +9,7 @@ This fork of [SliceBug](https://github.com/XtremeCoder007/slicebug) supports nat
 
 | Command | Purpose |
 | --- | --- |
+| `slicebug settings --user-settings FILE` | [Prepare the account settings field](docs/linux.md#account-bridge-settings) offline without opening USB |
 | `slicebug session --probe` | [Request a new USB session envelope](docs/linux.md#stock-usb-session) on an idle, unloaded Maker 3 |
 | `slicebug device [PLAN.json]` | [Inspect the USB device and optionally compile the job](docs/linux.md#native-device-bridge) without motion |
 | `slicebug status` | Read position, buttons and mat state |

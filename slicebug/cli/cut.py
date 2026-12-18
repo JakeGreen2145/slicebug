@@ -1,6 +1,7 @@
 import argparse
 import json
 
+from slicebug.cricut import bridge_settings
 from slicebug.cricut.device_plugin import DevicePlugin
 from slicebug.cricut.protobufs.Bridge_pb2 import (
     PBBridgeSelectedTools,
@@ -33,6 +34,11 @@ def cut_register_args(subparsers):
         "plan", type=argparse.FileType("r"), help="Path to your plan file."
     )
 
+    parser.add_argument(
+        "--use-cached-settings",
+        action="store_true",
+        help="Use the explicitly saved settings8 field for this job. Other driver requirements still apply.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--dry-run",
@@ -112,11 +118,13 @@ def plan_mat_path_data(config, plan, grouped_paths):
     )
 
 
-def cut_inner(config, dev, plan, grouped_paths, material):
+def cut_inner(config, dev, plan, grouped_paths, material, auth_data=None):
+    if auth_data is None:
+        auth_data = PBUserSettings(settings8=config.keys.settings8_raw)
     dev.send(
         PBCommonBridge(
             interaction=PBInteractionStatus.riMATCUT,
-            authData=PBUserSettings(settings8=config.keys.settings8_raw),
+            authData=auth_data,
         )
     )
 
@@ -325,7 +333,14 @@ def cut(args, config):
     except (ValueError, TypeError, KeyError) as exc:
         raise UserError(f"Invalid plan or material data: {exc}") from exc
 
+    auth_data = None
+    if args.use_cached_settings:
+        auth_data = bridge_settings.to_auth_data(
+            bridge_settings.cached(config.config_root)
+        )
     if args.dry_run:
+        if auth_data is not None:
+            print("Validated cached bridge settings locally.")
         print(
             f"Mat height {plan.mat.height:g} in. Material ID {plan.material.cricut_api_global_id}."
         )
@@ -355,4 +370,4 @@ def cut(args, config):
 
     command = config.device_command(args.driver)
     with DevicePlugin(command, config.keys.cricutdevice_request_key) as dev:
-        cut_inner(config, dev, plan, groups, material)
+        cut_inner(config, dev, plan, groups, material, auth_data)

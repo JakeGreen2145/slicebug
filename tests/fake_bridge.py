@@ -30,7 +30,9 @@ def send(*statuses):
     sys.stdout.buffer.flush()
 
 
-assert receive().interaction == S.riMATCUT
+first = receive()
+assert first.interaction == S.riMATCUT
+assert first.authData.settings8 == "fixture"
 send(S.riStartSuccess, S.riSingleDeviceConnected)
 receive(S.riSelectDevice)
 send(S.riOpeningDevice, S.riOPENDEVICEGetAnalyticMachineSummary)

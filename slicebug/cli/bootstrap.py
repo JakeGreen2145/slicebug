@@ -14,6 +14,7 @@ import zipfile
 
 from slicebug.config.keys import Keys
 from slicebug.config.machine_profile import MachineProfile, MachineProfiles
+from slicebug.cricut.bridge_settings import to_auth_data
 from slicebug.exceptions import UserError
 
 USVG_DOWNLOAD_URL = (
@@ -87,9 +88,7 @@ def import_keys(cds_root, cds_profile_root, cds_user, config):
     cricutdevice_request_key_b64 = xor(settings2, obfuscation_key)
     cricutdevice_request_key = base64.b64decode(cricutdevice_request_key_b64)
 
-    settings8_raw = xor(
-        base64.b64decode(user_settings["settings8"].encode()), settings3_sha512
-    ).decode()
+    settings8_raw = to_auth_data(user_settings).settings8
 
     keys = Keys(
         cricutdevice_request_key=cricutdevice_request_key,

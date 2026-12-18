@@ -112,6 +112,39 @@ class LinuxCLI(unittest.TestCase):
         self.assertIn("No driver opened", self.cli("cut", EXAMPLE, "--dry-run"))
         self.assertIn("profile is required", self.cli("cut", EXAMPLE, ok=False))
 
+    def test_cached_settings(self):
+        import base64
+        import hashlib
+
+        context = "fixture-context"
+        digest = hashlib.sha512(context.encode()).digest()
+        data = base64.b64encode(
+            bytes(a ^ b for a, b in zip(b"fixture", digest))
+        ).decode()
+        source = self.root / "UserSettings"
+        source.write_text(
+            json.dumps({"settings3": context, "settings8": data, "other": "discard"})
+        )
+        first = self.cli("settings", "--user-settings", source)
+        self.assertFalse((self.config / "bridge-settings.json").exists())
+        saved = self.cli("settings", "--user-settings", source, "--save")
+        source.unlink()
+        self.assertEqual(self.cli("settings", "--cached"), first)
+        self.assertIn("No USB session opened", first)
+        self.assertIn("Saved", saved)
+        dry_run = self.cli("cut", EXAMPLE, "--dry-run", "--use-cached-settings")
+        self.assertIn("Validated cached", dry_run)
+        self.import_materials()
+        Keys("unused-default", bytes(16)).save(self.config)
+        fake = (ROOT / "tests/fake_bridge.py").read_text()
+        bridge = self.root / "test driver"
+        bridge.write_text(f"#!{sys.executable}\n" + fake)
+        bridge.chmod(0o700)
+        result = self.cli("cut", EXAMPLE, "--driver", bridge, "--use-cached-settings")
+        self.assertIn("Cutting finished.", result)
+        for private in (context, data, "fixture", "discard"):
+            self.assertNotIn(private, first + saved + dry_run + result)
+
     def test_bad_geometry(self):
         plan = json.loads(EXAMPLE.read_text())
         plan["paths"][0]["steps"][0]["points"][0][0] = -1
